@@ -464,22 +464,38 @@ const MINDS_TOOLS: LLMToolDefinition[] = [
   ),
 ];
 
+/** What an event touches in a person. The same good turn is gratitude, warmth or pride depending on this. */
+export const APPRAISAL_STAKES = ["goal", "bond", "standing", "safety", "taste", "play"] as const;
+export type AppraisalStake = (typeof APPRAISAL_STAKES)[number];
+
 const AFFECT_TOOLS: LLMToolDefinition[] = [
   def(
     "appraise",
-    "Let an event decide a person's emotion instead of choosing one. Give how the event bears on what they want, who caused it, whether they saw it coming and how much they can do about it; the tool returns the emotion, its strength and what it pushes them to do, and sets their mood. The emotion then fades with the scene clock.",
+    "Let an event decide a person's emotion instead of choosing one. Give what the event touches in them, how it bears on that, who caused it and whether on purpose, whether they saw it coming and how much they can do about it; the tool returns the emotion, its strength and what it pushes them to do, and sets their mood. The emotion then fades with the scene clock. Answer each field for this event as it is; the same answers every time give the same emotion every time.",
     {
       character: { type: "string" },
       event: { type: "string", description: "What just happened, concretely." },
+      about: {
+        type: "string",
+        enum: [...APPRAISAL_STAKES],
+        description:
+          "What it touches in them. goal: something they are trying to get done or have happen. bond: how close they are to the person involved. standing: how they are seen, by others or by themselves. safety: body, home, money, someone they protect. taste: something they simply like or dislike. play: a joke, a game, teasing.",
+      },
       impact: {
         type: "integer",
-        description: "-5 (ruins what they want) to 5 (gives them what they want). 0 = beside the point.",
+        description: "-5 (ruins it for them) to 5 (gives them what they want there). 0 = beside the point.",
       },
       agency: { type: "string", enum: ["self", "other", "nobody"], description: "Who brought it about." },
+      meant: {
+        type: "boolean",
+        description:
+          "Whoever brought it about did it on purpose, for or against this person. False for something that merely happened near them or landed on them.",
+      },
       expected: { type: "boolean", description: "They saw it coming." },
       control: { type: "integer", description: "0-100: how much they can still do about it." },
+      prospect: { type: "boolean", description: "True when it has not happened yet and only might." },
     },
-    ["character", "event", "impact", "agency"],
+    ["character", "event", "about", "impact", "agency"],
   ),
   def("mood_check", "A person's current emotion as it has faded by now, or everyone's when no character is given.", {
     character: { type: "string" },
@@ -694,27 +710,127 @@ export interface AppraisalInput {
   agency: "self" | "other" | "nobody";
   expected: boolean;
   control: number;
+  /** A call that names none is about a goal. */
+  about?: AppraisalStake;
+  /** Whoever caused it did it on purpose, for or against this person. */
+  meant?: boolean;
+  /** It has not happened yet and only might. */
+  prospect?: boolean;
 }
 
-const TENDENCIES: Record<string, string> = {
-  anger: "confront, or withhold and go cold",
-  resentment: "comply on the surface, keep score",
-  guilt: "repair, over-explain, offer things",
-  shame: "hide, deflect, get small",
-  fear: "avoid, freeze, check the exits",
-  frustration: "push harder, snap at the nearest person",
-  sadness: "withdraw, go quiet, do less",
-  resignation: "go through the motions",
-  gratitude: "soften, move closer, owe something",
-  pride: "take up room, say more than needed",
-  relief: "loosen, laugh too easily, let things slide",
-  contentment: "settle in, stop checking the time",
-  surprise: "stall, ask again, re-read the room",
-  interest: "approach, ask, watch",
-  indifference: "carry on with what they were doing",
+/** How a feeling bends the shape of a person's next line (drawTurnShape). */
+type TurnPull = "hot" | "guarded" | "low" | "warm" | "curious";
+
+/** Every emotion the rules return: what it pushes a person to do, and its pull on their next line. */
+const EMOTIONS: Record<string, { tendency: string; pull?: TurnPull }> = {
+  anger: { tendency: "confront, or withhold and go cold", pull: "hot" },
+  annoyance: { tendency: "sigh, get short, let it show", pull: "hot" },
+  frustration: { tendency: "push harder, snap at the nearest person", pull: "hot" },
+  resentment: { tendency: "comply on the surface, keep score" },
+  disgust: { tendency: "recoil, cut it short, keep a distance" },
+  guilt: { tendency: "repair, over-explain, offer things" },
+  shame: { tendency: "hide, deflect, get small", pull: "guarded" },
+  humiliation: { tendency: "burn, leave, replay it later", pull: "guarded" },
+  embarrassment: { tendency: "laugh it off, change the subject, avoid their eyes", pull: "guarded" },
+  bashfulness: { tendency: "go red, wave it off, come back to it later", pull: "guarded" },
+  fear: { tendency: "avoid, freeze, check the exits", pull: "guarded" },
+  worry: { tendency: "hover, ask twice, prepare for the worst", pull: "guarded" },
+  dread: { tendency: "stall, put it off, go still", pull: "guarded" },
+  sadness: { tendency: "withdraw, go quiet, do less", pull: "low" },
+  hurt: { tendency: "pull back, go quiet, watch whether they notice", pull: "low" },
+  longing: { tendency: "drift toward them, reread, look at the door", pull: "low" },
+  regret: { tendency: "replay it, wish it undone, go quiet", pull: "low" },
+  disappointment: { tendency: "deflate, ask for less, say it is fine", pull: "low" },
+  resignation: { tendency: "go through the motions", pull: "low" },
+  boredom: { tendency: "drift, fidget, look for something else" },
+  gratitude: { tendency: "soften, move closer, owe something", pull: "warm" },
+  affection: { tendency: "move closer, linger, find small reasons to stay", pull: "warm" },
+  warmth: { tendency: "ease, tease gently, stay a little longer", pull: "warm" },
+  joy: { tendency: "brighten, talk faster, want to share it", pull: "warm" },
+  delight: { tendency: "light up, reach for more of it", pull: "warm" },
+  amusement: { tendency: "grin, tease, keep the joke going", pull: "warm" },
+  satisfaction: { tendency: "ease off, savour it, look to the next thing", pull: "warm" },
+  relief: { tendency: "loosen, laugh too easily, let things slide", pull: "warm" },
+  contentment: { tendency: "settle in, stop checking the time", pull: "warm" },
+  eagerness: { tendency: "hurry, prepare, get ahead of it", pull: "warm" },
+  hope: { tendency: "lean in, plan aloud, look for signs", pull: "warm" },
+  pride: { tendency: "take up room, say more than needed" },
+  surprise: { tendency: "stall, ask again, re-read the room", pull: "curious" },
+  interest: { tendency: "approach, ask, watch", pull: "curious" },
+  indifference: { tendency: "carry on with what they were doing" },
 };
 
-/** OCC-style rules: goal impact, who caused it, expectedness and coping decide the emotion, not the plot. */
+type AppraisalFacts = {
+  about: AppraisalStake;
+  agency: AppraisalInput["agency"];
+  /** Someone else did it on purpose. */
+  meant: boolean;
+  unexpected: boolean;
+  /** They can still do something about it. */
+  able: boolean;
+  /** 1-5 */
+  size: number;
+};
+
+function welcomeEmotion({ about, agency, meant, unexpected, size }: AppraisalFacts): string {
+  switch (about) {
+    case "bond":
+      if (size <= 2) return "warmth";
+      return unexpected && size >= 4 ? "joy" : "affection";
+    case "standing":
+      return meant && unexpected ? "bashfulness" : "pride";
+    case "safety":
+      return meant ? "gratitude" : "relief";
+    case "taste":
+      if (!unexpected) return "contentment";
+      return size <= 2 ? "interest" : "delight";
+    case "play":
+      return "amusement";
+    default:
+      // Gratitude is for what someone did for them on purpose, not for everything that goes well near another person.
+      if (meant) return "gratitude";
+      if (agency === "self") return size >= 4 ? "pride" : "satisfaction";
+      if (unexpected) return "joy";
+      return agency === "nobody" ? "contentment" : "satisfaction";
+  }
+}
+
+function unwelcomeEmotion({ about, agency, meant, unexpected, able, size }: AppraisalFacts): string {
+  switch (about) {
+    case "bond":
+      if (agency === "self") return able ? "guilt" : "regret";
+      if (agency === "other") return meant && able ? "anger" : "hurt";
+      return unexpected ? "sadness" : "longing";
+    case "standing":
+      if (meant) return able ? "anger" : "humiliation";
+      return size <= 2 || agency === "other" ? "embarrassment" : "shame";
+    case "safety":
+      if (meant && able) return "anger";
+      if (agency === "self" && able) return "frustration";
+      return able ? "worry" : "fear";
+    case "taste":
+      if (size >= 3) return "disgust";
+      return unexpected ? "annoyance" : "boredom";
+    case "play":
+      if (agency === "self") return "embarrassment";
+      if (agency === "nobody") return "boredom";
+      return meant && size >= 3 ? "hurt" : "annoyance";
+    default:
+      if (agency === "self") return able ? "frustration" : "regret";
+      if (agency === "other") {
+        if (meant) return able ? "anger" : "resentment";
+        return able ? "annoyance" : "disappointment";
+      }
+      if (able) return "frustration";
+      if (size >= 4) return "sadness";
+      return unexpected ? "disappointment" : "resignation";
+  }
+}
+
+/**
+ * OCC-style rules: what the event touches, how it bears on it, who caused it and whether they meant to,
+ * expectedness and coping decide the emotion, not the plot.
+ */
 export function appraiseEvent(input: AppraisalInput): {
   emotion: string;
   intensity: number;
@@ -724,21 +840,31 @@ export function appraiseEvent(input: AppraisalInput): {
   const impact = Math.max(-5, Math.min(5, Math.round(input.impact)));
   const control = Math.max(0, Math.min(100, Math.round(input.control)));
   const unexpected = !input.expected;
+  const facts: AppraisalFacts = {
+    about: input.about ?? "goal",
+    agency: input.agency,
+    meant: input.agency === "other" && input.meant === true,
+    unexpected,
+    able: control >= 50,
+    size: Math.abs(impact),
+  };
   let emotion: string;
   if (impact === 0) emotion = unexpected ? "surprise" : "indifference";
-  else if (impact > 0) {
-    if (input.agency === "other") emotion = "gratitude";
-    else if (input.agency === "self") emotion = "pride";
-    else emotion = unexpected ? "relief" : "contentment";
-  } else if (input.agency === "other") emotion = control >= 50 ? "anger" : "resentment";
-  else if (input.agency === "self") emotion = control >= 50 ? "guilt" : "shame";
-  else if (unexpected) emotion = control >= 50 ? "frustration" : "fear";
-  else emotion = control >= 50 ? "frustration" : "resignation";
-  if (emotion === "indifference") return { emotion, intensity: 0, valence: 0, tendency: TENDENCIES[emotion]! };
+  else if (input.prospect) {
+    if (impact > 0) emotion = facts.able ? "eagerness" : "hope";
+    else emotion = facts.able ? "worry" : facts.about === "safety" ? "fear" : "dread";
+  } else emotion = impact > 0 ? welcomeEmotion(facts) : unwelcomeEmotion(facts);
+  const { tendency } = EMOTIONS[emotion]!;
+  if (emotion === "indifference") return { emotion, intensity: 0, valence: 0, tendency };
   const base = impact === 0 ? 25 : Math.abs(impact) * 18;
   const intensity = Math.min(100, Math.round(base * (unexpected ? 1.25 : 1)));
   const valence = impact === 0 ? 0 : Math.max(-1, Math.min(1, impact / 5));
-  return { emotion, intensity, valence, tendency: TENDENCIES[emotion] ?? "" };
+  return { emotion, intensity, valence, tendency };
+}
+
+/** The words a mood shows as while it has not yet settled: fresh, fading, and a trace. */
+function liveMoodWords(emotion: string): string[] {
+  return [emotion, `${emotion}, fading`, `trace of ${emotion}`];
 }
 
 function moodWord(mood: ReagentMood): string {
@@ -776,14 +902,12 @@ export function drawTurnShape(
     "change subject": 4,
     "pursue tactic": input.hasTactic ? 22 : 0,
   };
-  const emotion = input.mood && input.mood.intensity >= 25 ? input.mood.emotion : null;
-  if (emotion === "anger" || emotion === "frustration") ((w.interrupt += 10), (w.deflect += 4), (w.answer -= 8));
-  if (emotion === "fear" || emotion === "shame") ((w["minimal answer"] += 10), (w.silence += 8), (w.answer -= 8));
-  if (emotion === "sadness" || emotion === "resignation")
-    ((w.silence += 8), (w["minimal answer"] += 6), (w.answer -= 6));
-  if (emotion === "gratitude" || emotion === "relief" || emotion === "contentment")
-    ((w.answer += 6), (w.backchannel += 4));
-  if (emotion === "interest" || emotion === "surprise") w["counter-question"] += 10;
+  const pull = input.mood && input.mood.intensity >= 25 ? EMOTIONS[input.mood.emotion]?.pull : undefined;
+  if (pull === "hot") ((w.interrupt += 10), (w.deflect += 4), (w.answer -= 8));
+  if (pull === "guarded") ((w["minimal answer"] += 10), (w.silence += 8), (w.answer -= 8));
+  if (pull === "low") ((w.silence += 8), (w["minimal answer"] += 6), (w.answer -= 6));
+  if (pull === "warm") ((w.answer += 6), (w.backchannel += 4));
+  if (pull === "curious") w["counter-question"] += 10;
   if (input.status === "low")
     ((w.backchannel += 6), (w["minimal answer"] += 6), (w.interrupt = Math.max(0, w.interrupt - 3)));
   if (input.status === "high") ((w.interrupt += 6), (w.deflect += 4), (w["change subject"] += 4), (w.backchannel -= 4));
@@ -1723,6 +1847,20 @@ ${clip(content)}`),
     const state = await loadSimulation();
     state.tick += 1;
     await saveSimulation(state);
+    // A feeling the tracker still shows fades there as it fades in the ledger, instead of standing until the next one.
+    for (const [name, mood] of Object.entries(state.moods)) {
+      const row = findTrackerRow(name);
+      const now = decayedReagentMood(mood, state.tick);
+      const word = moodWord(now);
+      if (!row?.mood || row.mood === word || !liveMoodWords(mood.emotion).includes(row.mood)) continue;
+      const update = buildPresentCharacterUpdate(row.characterId, row.name, {
+        emotion: word,
+        ...(now.intensity >= 10 && mood.cause ? { emotionCause: mood.cause } : {}),
+      });
+      if (!update) continue;
+      deps.onStatusPatch(update);
+      Object.assign(row, update);
+    }
     return { result: ok(`Scene will be updated with this reply: ${JSON.stringify(patch)}`), media: [] };
   }
 
@@ -2041,11 +2179,17 @@ ${clip(content)}`),
     const agency = str(args.agency).trim();
     if (agency !== "self" && agency !== "other" && agency !== "nobody")
       throw new Error("agency must be self, other or nobody.");
+    const about = str(args.about).trim().toLowerCase();
+    if (about && !APPRAISAL_STAKES.includes(about as AppraisalStake))
+      throw new Error(`about must be one of: ${APPRAISAL_STAKES.join(", ")}.`);
     const appraisal = appraiseEvent({
       impact: num(args.impact, 0),
       agency,
       expected: args.expected === true,
       control: num(args.control, 50),
+      about: (about || "goal") as AppraisalStake,
+      meant: args.meant === true,
+      prospect: args.prospect === true,
     });
     const state = await loadSimulation();
     const key = keyFor(state.moods, name);
@@ -2063,7 +2207,10 @@ ${clip(content)}`),
         emotion: appraisal.emotion,
         emotionCause: event,
       });
-      if (update) deps.onStatusPatch(update);
+      if (update) {
+        deps.onStatusPatch(update);
+        Object.assign(row, update);
+      }
     }
     return {
       result: ok(
