@@ -94,7 +94,6 @@ interface ReagentSectionProps {
   /** Questions the character asked in this chat, with the answers. */
   questions?: ReagentQuestionRecord[];
   provider?: string;
-  style?: React.CSSProperties;
   onChange: (next: ReagentSettings) => void;
 }
 
@@ -105,7 +104,7 @@ function linesToList(value: string) {
     .filter(Boolean);
 }
 
-export function ReagentSection({ chatId, settings, questions, provider, style, onChange }: ReagentSectionProps) {
+export function ReagentSection({ chatId, settings, questions, provider, onChange }: ReagentSectionProps) {
   const { t: localizeUi } = useUiTranslation();
   const [editing, setEditing] = useState<EditableFile | null>(null);
   const [allowDraft, setAllowDraft] = useState(settings.shellAllow.join("\n"));
@@ -128,7 +127,6 @@ export function ReagentSection({ chatId, settings, questions, provider, style, o
       label={localizeUi("ui.chat.reagent.title")}
       icon={<FlaskConical size="0.875rem" />}
       help={localizeUi("ui.chat.reagent.help")}
-      style={style}
     >
       <div className="space-y-3">
         <SettingsSwitch

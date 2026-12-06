@@ -13,6 +13,8 @@ import {
   ScrollText,
   Search,
   Trash2,
+  Volume2,
+  VolumeX,
   Wrench,
 } from "lucide-react";
 import { ReplyToMessageButton } from "./MessageReplyPreview";
@@ -25,6 +27,7 @@ import { ReagentTraceModal, readReagentActivity } from "./ReagentTraceModal";
 import { MESSAGE_ACTION_ICON_SIZE } from "./MessageActionButton";
 import { ReactionAddButton } from "./ReactionAddButton";
 import { MessageMarksAction } from "./MessageMarks";
+import { Spinner } from "../ui/Spinner";
 
 export interface ConversationMessageActionsProps {
   message: Pick<Message, "id" | "chatId" | "content"> & { extra?: unknown };
@@ -60,6 +63,8 @@ export interface ConversationMessageActionsProps {
   onShowThinking: () => void;
   /** Toggle the user's reaction with the picked emoji; omit to hide the add-reaction button. */
   onPickReaction?: (emoji: string, imageUrl: string | null) => void;
+  /** Speak or stop this message aloud; omit to hide the button (text to speech is off). */
+  speech?: { speaking: boolean; loading: boolean; disabled: boolean; hasContent: boolean; onToggle: () => void };
 }
 
 export function ConversationMessageActions({
@@ -91,6 +96,7 @@ export function ConversationMessageActions({
   onShowGenerationReplay,
   onShowThinking,
   onPickReaction,
+  speech,
 }: ConversationMessageActionsProps) {
   const { t: localizeUi } = useUiTranslation();
   const { t } = useTranslation();
@@ -162,6 +168,30 @@ export function ConversationMessageActions({
         onClick={onEdit}
         title={localizeUi("ui.noodle.noodlepostcard.edit")}
       />
+      {speech && (
+        <MsgAction
+          icon={
+            speech.loading ? (
+              <Spinner size="md" />
+            ) : speech.speaking ? (
+              <VolumeX size={MESSAGE_ACTION_ICON_SIZE} />
+            ) : (
+              <Volume2 size={MESSAGE_ACTION_ICON_SIZE} />
+            )
+          }
+          onClick={speech.onToggle}
+          disabled={speech.disabled}
+          title={
+            !speech.hasContent
+              ? localizeUi("ui.chat.chatmessage.noDialogueToSpeak")
+              : speech.loading
+                ? localizeUi("ui.panels.ttsconfigcard.loading")
+                : speech.speaking
+                  ? localizeUi("ui.chat.chatmessage.stopSpeaking")
+                  : localizeUi("ui.chat.chatmessage.speak")
+          }
+        />
+      )}
       {canRegenerate && onRegenerate && (
         <MsgAction
           icon={<RefreshCw size={MESSAGE_ACTION_ICON_SIZE} />}

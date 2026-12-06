@@ -1031,7 +1031,7 @@ export function createReagentImageTools(context: ReagentImageContext) {
       : args.base_image
         ? { source: args.base_image }
         : null;
-    let sourceImage: ImageGenRequest["sourceImage"];
+    let sourceImage: { image: string; strength?: number; noise?: number } | undefined;
     let denoise: number | null = null;
     if (baseArg) {
       const { buffer, label } = await readSource(baseArg.source);
@@ -1124,7 +1124,15 @@ export function createReagentImageTools(context: ReagentImageContext) {
       ...(characterPrompts.length ? { characterPrompts } : {}),
       ...(preciseReferences.length ? { preciseReferences } : {}),
       ...(referenceImages.length ? { referenceImages } : {}),
-      ...(sourceImage ? { sourceImage } : {}),
+      // NovelAI image-to-image; the canvas is the source picture's own.
+      ...(sourceImage
+        ? {
+            editMode: "img2img" as const,
+            sourceImage: sourceImage.image,
+            ...(sourceImage.strength !== undefined ? { strength: sourceImage.strength } : {}),
+            ...(sourceImage.noise !== undefined ? { noise: sourceImage.noise } : {}),
+          }
+        : {}),
       signal: context.signal,
       debugMode: context.debugMode,
       // A fallback connection would draw with other settings than the ones the writer chose
