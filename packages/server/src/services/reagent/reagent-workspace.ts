@@ -73,6 +73,21 @@ async function readManifest(chatId: string): Promise<string[]> {
   }
 }
 
+const manifestWrites = new Map<string, Promise<void>>();
+
+/** Record a path the journal is about to own, one write at a time per chat. */
+export function rememberMaterializedPath(chatId: string, relPath: string): Promise<void> {
+  const next = (manifestWrites.get(chatId) ?? Promise.resolve()).then(async () => {
+    const known = await readManifest(chatId);
+    if (known.includes(relPath)) return;
+    await writeFile(reagentManifestPath(chatId), JSON.stringify([...known, relPath].sort()), "utf8").catch((error) =>
+      logger.warn(error, "[reagent] Could not record %s for chat %s", relPath, chatId),
+    );
+  });
+  manifestWrites.set(chatId, next);
+  return next;
+}
+
 // ── Holds ──
 // While a reply is being written its tools write files as they go, and the journal only lands on
 // the message afterwards. A materialize from a workspace read in that window would rewrite the
@@ -180,7 +195,13 @@ export function looksBinary(buffer: Buffer) {
 
 // ── Journal folding ──
 
-type TranscriptRow = { id: string; extra: unknown; createdAt?: string | null };
+type TranscriptRow = {
+  id: string;
+  extra: unknown;
+  role?: string | null;
+  createdAt?: string | null;
+  activeSwipeIndex?: number | null;
+};
 
 function parseExtra(value: unknown): Record<string, unknown> {
   if (!value) return {};
@@ -219,6 +240,7 @@ export function foldWorkspaceState(
 ): ReagentFileVersions {
   const state: ReagentFileVersions = {};
   const visibleIds = new Set(messages.map((message) => message.id));
+  const shownSwipe = new Map(messages.map((message) => [message.id, message.activeSwipeIndex ?? 0]));
   const editsByAnchor = new Map<string | null, ReagentUserFileEdit[]>();
   const orphaned: ReagentUserFileEdit[] = [];
   const anchorByTime = (edit: ReagentUserFileEdit): string | null | undefined => {
@@ -232,6 +254,15 @@ export function foldWorkspaceState(
     return anchor;
   };
   for (const edit of userEdits) {
+    // An edit of a file its reply wrote goes with that swipe: it waits while another swipe is
+    // shown, and it is gone with the reply when the reply is deleted (and back if it is restored).
+    if (
+      edit.afterMessageId !== null &&
+      typeof edit.afterSwipeIndex === "number" &&
+      shownSwipe.get(edit.afterMessageId) !== edit.afterSwipeIndex
+    ) {
+      continue;
+    }
     const anchor =
       edit.afterMessageId === null || visibleIds.has(edit.afterMessageId) ? edit.afterMessageId : anchorByTime(edit);
     if (anchor === undefined) {
@@ -321,6 +352,45 @@ export async function materializeWorkspace(
     );
   }
   return { workspaceDir, state, held: false as const };
+}
+
+/**
+ * Where a hand edit made now belongs. A file the newest reply wrote is edited as part of that swipe
+ * of the reply. Any other file is edited before that reply, so the edit survives a swipe or a
+ * regeneration of it and the regenerated reply is written with the edit in view.
+ */
+export function anchorForUserEdit(
+  messages: TranscriptRow[],
+  path: string,
+): Pick<ReagentUserFileEdit, "afterMessageId" | "afterSwipeIndex"> {
+  const last = messages.at(-1);
+  if (!last) return { afterMessageId: null };
+  if (path in readReagentFiles(last.extra)) {
+    return { afterMessageId: last.id, afterSwipeIndex: last.activeSwipeIndex ?? 0 };
+  }
+  // Only a reply is swiped or regenerated; an edit after anything else stays where it was made.
+  return { afterMessageId: last.role === "assistant" ? (messages.at(-2)?.id ?? null) : last.id };
+}
+
+/** The same anchor: two edits of one file there, where the later replaces the earlier. */
+export function sameUserEditAnchor(a: ReagentUserFileEdit, b: ReagentUserFileEdit) {
+  return a.path === b.path && a.afterMessageId === b.afterMessageId && a.afterSwipeIndex === b.afterSwipeIndex;
+}
+
+/**
+ * Follow a removed swipe: its own edits go with it and the swipes above it move down one, the way
+ * their indexes do.
+ */
+export function userEditsAfterSwipeRemoval(
+  edits: ReagentUserFileEdit[],
+  messageId: string,
+  removedIndex: number,
+): ReagentUserFileEdit[] {
+  return edits.flatMap((edit) => {
+    if (edit.afterMessageId !== messageId || typeof edit.afterSwipeIndex !== "number") return [edit];
+    if (edit.afterSwipeIndex === removedIndex) return [];
+    return [edit.afterSwipeIndex > removedIndex ? { ...edit, afterSwipeIndex: edit.afterSwipeIndex - 1 } : edit];
+  });
 }
 
 /** A workspace text file, clipped to the text limit; missing files read as empty. */

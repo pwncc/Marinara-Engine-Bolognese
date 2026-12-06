@@ -42,6 +42,7 @@ import { isUnsupportedNoodleVisionInputError, readNoodleVisionImage } from "../n
 import { LLMHttpError, type ChatCompletionResult, type ChatMessage } from "../llm/base-provider.js";
 import {
   buildNameMap,
+  cardPresence,
   dailyBudgetLeft,
   executeWorldAction,
   fileWorldChat,
@@ -189,6 +190,22 @@ export async function resolvePresenceMap(
   const chats = createChatsStorage(db);
   const wanted = new Set(characterIds);
   const result = new Map<string, { status: string; activity: string }>();
+  // The card holds the schedule and manual status now; a chat's copy is a cache that can be stale.
+  const cards = createCharactersStorage(db);
+  for (const charId of wanted) {
+    const card = cardPresence((await cards.getById(charId))?.data);
+    if (!card) continue;
+    try {
+      const status = getEffectiveCurrentStatus(
+        card.schedule,
+        card.override as Parameters<typeof getEffectiveCurrentStatus>[1],
+        new Date(),
+      );
+      result.set(charId, { status: status?.status ?? "unknown", activity: shortText(status?.activity, 60) });
+    } catch {
+      /* user data; the chat copies below may still give an answer */
+    }
+  }
   const allChats = (await chats.list()) as Array<{ mode?: string | null; metadata?: unknown }>;
   for (const chat of allChats) {
     if (chat.mode !== "conversation") continue;
@@ -720,12 +737,16 @@ async function buildMindContext(
     .filter(({ meta }) => {
       if (meta.worldDmThread === true && Array.isArray(meta.worldPair)) {
         const pair = meta.worldPair as string[];
-        return pair.includes(characterId) && pair.every((id) => isWorldMember(config, id));
+        // nameById holds the members that still exist: a thread with a deleted character is over.
+        return pair.includes(characterId) && pair.every((id) => nameById.has(id));
       }
       if (meta.worldGroupThread === true && Array.isArray(meta.worldMembers)) {
         const members = meta.worldMembers as string[];
-        return members.includes(characterId) && members.every((id) => isWorldMember(config, id));
+        return members.includes(characterId) && members.every((id) => nameById.has(id));
       }
+      // Their texts with the human are a thread like any other. Without it a wake knew when the
+      // human last wrote, but not what was said or what had already been answered there.
+      if (meta.worldUserDm === true && meta.worldCharacterId === characterId) return true;
       // Place scenes are not "threads" anymore — the current place IS the
       // character's space (handled above as spaceTail); other places' scenes
       // are simply not theirs to read from afar.
@@ -744,8 +765,11 @@ async function buildMindContext(
       ? parseCharacterIdList((chat as { characterIds?: unknown }).characterIds)
       : isGroup
         ? (meta.worldMembers as string[])
-        : (meta.worldPair as string[]);
+        : meta.worldUserDm === true
+          ? [WORLD_USER_ID]
+          : (meta.worldPair as string[]);
     const memberIds = sceneMemberSource.filter((id) => id !== characterId);
+    const nameOf = (id: string) => (id === WORLD_USER_ID ? worldUser.name : nameById.get(id));
     let messages = (await chats.listMessages(chat.id)) as Array<{
       role: string;
       characterId?: string | null;
@@ -771,7 +795,7 @@ async function buildMindContext(
     const hasNewProbe = messages.slice(-8).some((msg) => msg.characterId !== characterId && msg.createdAt > seenDmsAt);
     const tail = messages.slice(hasNewProbe ? -MAX_THREAD_TAIL : -12);
     const hasNew = tail.some((msg) => msg.characterId !== characterId && msg.createdAt > seenDmsAt);
-    const otherNamesLabel = memberIds.map((id) => nameById.get(id) ?? "someone").join(", ") || "no one else yet";
+    const otherNamesLabel = memberIds.map((id) => nameOf(id) ?? "someone").join(", ") || "no one else yet";
     const placeName = isPlaceScene
       ? (chat.name ?? null)
       : meta.worldHangout === true && typeof meta.worldPlace === "string" && meta.worldPlace
@@ -783,7 +807,7 @@ async function buildMindContext(
         ? meta.worldHangout === true
           ? `IN PERSON with ${otherNamesLabel}${placeName ? ` @ ${placeName}` : ""} — you're physically together; write prose, not texts`
           : `group with ${otherNamesLabel}`
-        : `${memberIds[0] ?? ""} · ${nameById.get(memberIds[0] ?? "") ?? "someone"}`;
+        : `${memberIds[0] ?? ""} · ${nameOf(memberIds[0] ?? "") ?? "someone"}`;
     if (tail.some((msg) => msg.role === "user")) sawUserInThreads = true;
     const lastMsg = messages[messages.length - 1];
     threads.push({
@@ -1892,6 +1916,13 @@ export async function wakeCharacterMind(
       result.ok = false;
       result.error = "character not found";
       return result;
+    }
+
+    // The ping that caused this wake is being answered now. It is cleared here so that, at the
+    // end, only a ping that landed while the model was thinking keeps the mind in the fast lane.
+    // Left set, every pinged mind stayed due and woke again on each cycle until the daily cap.
+    if (ctx.mind.cursors.wakeReason === "ping") {
+      await world.upsertMind(characterId, { cursors: { ...ctx.mind.cursors, wakeReason: "self" } });
     }
 
     const wakeMessages = buildMindMessages(ctx, config, nowDate);

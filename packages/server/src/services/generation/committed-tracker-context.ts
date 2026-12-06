@@ -178,7 +178,8 @@ export function buildCommittedTrackerContextBlock(args: {
   const hasPresentRows = Array.isArray(presentRows) && presentRows.length > 0;
   if ((!args.chatEnableAgents || args.activeAgentIds.length === 0) && !hasPresentRows) return null;
 
-  const active = new Set(args.activeAgentIds);
+  // With agents off only the status ledger is shown; the other trackers' last rows are stale.
+  const active = new Set(args.chatEnableAgents ? args.activeAgentIds : []);
   if (!args.activeAgentIds.some((id) => COMMITTED_TRACKER_AGENT_TYPES.has(id)) && !hasPresentRows) return null;
   for (const id of args.excludeAgentIds ?? []) active.delete(id);
   const hasWorldState = active.has("world-state");

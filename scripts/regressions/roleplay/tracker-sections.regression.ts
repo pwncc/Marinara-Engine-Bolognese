@@ -17,7 +17,8 @@ const { getDB, closeDB } = await import("../../../packages/server/src/db/connect
 const { generateRoutes } = await import("../../../packages/server/src/routes/generate.routes.js");
 const { createChatsStorage } = await import("../../../packages/server/src/services/storage/chats.storage.js");
 const { createAgentsStorage } = await import("../../../packages/server/src/services/storage/agents.storage.js");
-const { createConnectionsStorage } = await import("../../../packages/server/src/services/storage/connections.storage.js");
+const { createConnectionsStorage } =
+  await import("../../../packages/server/src/services/storage/connections.storage.js");
 const { createGameStateStorage } = await import("../../../packages/server/src/services/storage/game-state.storage.js");
 const { createPromptsStorage } = await import("../../../packages/server/src/services/storage/prompts.storage.js");
 const { replaceBuiltInAgentDefinitions } = await import("../../../packages/shared/dist/index.js");
@@ -281,10 +282,11 @@ try {
     );
     await chats.patchMetadata(chat.id, { enableAgents: false });
     const disabled = await preview();
-    // Switching off automatic agents keeps the fork's existing status ledger available, once.
+    // Switching off automatic agents keeps the fork's status ledger (the people rows) available,
+    // once. The other trackers' last rows are stale by then and stay out of the prompt.
     verify(
       disabled,
-      sentinels.map((_, i) => (i === 0 || i === 6 ? "absent" : "fallback")),
+      sentinels.map((_, i) => (i === 1 ? "fallback" : "absent")),
     );
     await chats.patchMetadata(chat.id, { activeAgentIds: [] });
     verify(

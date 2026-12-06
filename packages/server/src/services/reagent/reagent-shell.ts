@@ -28,7 +28,10 @@ export type ShellVerdict = "run" | "ask" | "refuse";
 /** Deny patterns always win; then the policy decides what an unmatched command does. */
 export function judgeCommand(command: string, settings: ReagentSettings): ShellVerdict {
   if (compilePatterns(settings.shellDeny).some((pattern) => pattern.test(command))) return "refuse";
-  if (compilePatterns(settings.shellAllow).some((pattern) => pattern.test(command))) return "run";
+  // An allow pattern vouches for one command. A line that chains, pipes or redirects carries more
+  // than the pattern matched, so it goes to the policy like any unmatched command.
+  const single = !/[;&|<>`\n\r]|\$\(/.test(command);
+  if (single && compilePatterns(settings.shellAllow).some((pattern) => pattern.test(command))) return "run";
   switch (settings.shellPolicy) {
     case "bypass":
       return "run";
@@ -84,7 +87,15 @@ export function runShellCommand(
     };
     const kill = () => {
       try {
-        child.kill("SIGKILL");
+        if (process.platform === "win32" && child.pid) {
+          // Killing cmd.exe leaves what it started running and holding the output pipes: end the tree.
+          spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on(
+            "error",
+            () => child.kill(),
+          );
+        } else {
+          child.kill("SIGKILL");
+        }
       } catch {
         /* already gone */
       }
@@ -96,6 +107,8 @@ export function runShellCommand(
     const timer = setTimeout(() => {
       timedOut = true;
       kill();
+      // "close" waits for the pipes, which a surviving child can hold open for ever.
+      finish(null);
     }, timeoutMs);
     options.signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout?.on("data", (chunk: Buffer) => {

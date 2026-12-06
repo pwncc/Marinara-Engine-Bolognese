@@ -227,8 +227,10 @@ export function CharacterTrackerCard({
   const showOutfit = !outfitHidden || hideMode;
   const showMood = !moodHidden || hideMode;
   const showThoughts = !thoughtsHidden || hideMode;
+  // Every row carries the standard limbs, empty until something happens to one: only the ones
+  // that say something are listed, and all of them while adding fields.
   const limbEntries = Object.entries(character.limbs ?? {}).filter(
-    (entry): entry is [string, string] => typeof entry[1] === "string",
+    (entry): entry is [string, string] => typeof entry[1] === "string" && (addMode || entry[1].trim() !== ""),
   );
   const hasStatusRows = Boolean(character.temperature || character.notes || limbEntries.length || addMode);
   const hasDetailRows = showMood || showAppearance || showOutfit || hasStatusRows;

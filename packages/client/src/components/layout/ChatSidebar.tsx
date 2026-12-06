@@ -1971,9 +1971,9 @@ export function ChatSidebar() {
               );
               return (
                 <>
-                  {places.length > 0 && sectionHeader("Places")}
+                  {places.length > 0 && sectionHeader(t("navigation.chatSidebar.world.places"))}
                   {places.map(renderChatRow)}
-                  {convos.length > 0 && sectionHeader("Conversations")}
+                  {convos.length > 0 && sectionHeader(t("navigation.chatSidebar.world.conversations"))}
                   {convos.map(renderChatRow)}
                 </>
               );

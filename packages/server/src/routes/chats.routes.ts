@@ -173,7 +173,7 @@ import {
 } from "../services/spatial-context/projection.js";
 import { createSpatialContextStorage } from "../services/storage/spatial-context.storage.js";
 import { restoreBranchHudLists, trimJournalForBranch } from "../services/game/branch-state.js";
-import { copyReagentWorkspace } from "../services/reagent/reagent-workspace.js";
+import { copyReagentWorkspace, userEditsAfterSwipeRemoval } from "../services/reagent/reagent-workspace.js";
 import { removeGameInventoryTelling, switchGameInventoryTelling } from "../services/game/game-inventory.service.js";
 import { applyAllSegmentEdits, applyMessageSegmentEdits } from "../services/game/segment-edits.js";
 import { loadRulesetRegistry, resolveGameRuleset } from "../services/game/ruleset-registry.service.js";
@@ -1064,18 +1064,23 @@ export async function chatsRoutes(app: FastifyInstance) {
   // Every swipe that carried a status copy becomes that swipe's committed snapshot, and the
   // copy is removed from the swipe so this runs once per message. Older saves kept the copy on
   // the message row only, so the active swipe also reads it from there.
+  // ponytail: one scan per chat per server run. Nothing writes the legacy copies any more, so a
+  // scanned chat has none left; without this every tracker read re-read every swipe of the chat.
+  const legacyStatusScanned = new Set<string>();
   const migrateLegacyMessageSnapshots = async (
     chatId: string,
     messages: Awaited<ReturnType<typeof storage.listMessages>>,
   ) => {
+    if (legacyStatusScanned.has(chatId)) return 0;
     const gameStateStore = createGameStateStorage(app.db);
     const characters = createCharactersStorage(app.db);
     const nameCache = new Map<string, { name: string; avatarPath: string | null } | null>();
     let snapshots = 0;
-    for (const message of messages) {
-      if (message.role !== "assistant") continue;
+    const replies = messages.filter((message) => message.role === "assistant");
+    const swipesByMessage = await storage.getSwipesByMessageId(replies.map((message) => message.id));
+    for (const message of replies) {
       const messageCopy = readLegacyStatusMap(message.extra);
-      const swipes = await storage.getSwipes(message.id);
+      const swipes = swipesByMessage.get(message.id) ?? [];
       const active = message.activeSwipeIndex ?? 0;
       const sources = swipes.length
         ? swipes.map((swipe) => ({
@@ -1114,6 +1119,7 @@ export async function chatsRoutes(app: FastifyInstance) {
         await storage.updateMessageExtra(message.id, { convoCharacterStatus: null });
       }
     }
+    legacyStatusScanned.add(chatId);
     return snapshots;
   };
 
@@ -3757,9 +3763,13 @@ export async function chatsRoutes(app: FastifyInstance) {
     const msgs = await storage.listMessages(req.params.id);
     const visibleAnchor = resolveVisibleGameStateAnchor(msgs);
     await migrateLegacyMessageSnapshots(req.params.id, msgs);
+    const shownChat = await storage.getById(req.params.id);
     const currentRow = await gameStateStore.getForGeneration(req.params.id, {
       preferLatestVisible: true,
       visibleAnchor,
+      // Not every reply has a row (REagent writes one only when something changes): show the last
+      // one on a swipe that is on screen, never a discarded swipe's.
+      visibleMessages: shownChat?.mode === "game" ? null : msgs,
     });
     const rawRow = await ensureConversationStatusRows(
       req.params.id,
@@ -5110,6 +5120,21 @@ export async function chatsRoutes(app: FastifyInstance) {
     }
   };
 
+  // Fork: hand edits of REagent files that belong to one swipe follow it when a swipe goes.
+  const forgetReagentEditsOfSwipe = async (chatId: string, messageId: string, index: number) => {
+    try {
+      await storage.patchMetadata(chatId, (current) => {
+        const edits = readReagentUserFileEdits(current);
+        const next = userEditsAfterSwipeRemoval(edits, messageId, index);
+        return next.length === edits.length && next.every((edit, at) => edit === edits[at])
+          ? {}
+          : { reagentUserFileEdits: next };
+      });
+    } catch (err) {
+      logger.warn(err, "[chats] Could not move the REagent edits of %s after a swipe was removed", messageId);
+    }
+  };
+
   // Delete a swipe without deleting the parent message
   app.delete<{ Params: { chatId: string; messageId: string; index: string } }>(
     "/:chatId/messages/:messageId/swipes/:index",
@@ -5144,6 +5169,7 @@ export async function chatsRoutes(app: FastifyInstance) {
           (previous?.activeSwipeIndex ?? 0) === index,
           updated.activeSwipeIndex ?? 0,
         );
+        await forgetReagentEditsOfSwipe(req.params.chatId, req.params.messageId, index);
         return updated;
       });
     },
@@ -5178,6 +5204,7 @@ export async function chatsRoutes(app: FastifyInstance) {
           const wasShown = shown === swipe.index;
           shown = updated.activeSwipeIndex ?? 0;
           await forgetInventoryTelling(req.params.chatId, req.params.messageId, swipe.index, wasShown, shown);
+          await forgetReagentEditsOfSwipe(req.params.chatId, req.params.messageId, swipe.index);
         }
         return storage.getMessage(req.params.messageId);
       });
@@ -6199,7 +6226,12 @@ export async function chatsRoutes(app: FastifyInstance) {
     settingsToKeep.reagentUserFileEdits = readReagentUserFileEdits(settingsToKeep).flatMap((edit) => {
       if (edit.afterMessageId === null) return [edit];
       const branchedId = sourceToBranchedMessageId.get(edit.afterMessageId);
-      if (branchedId) return [{ ...edit, afterMessageId: branchedId }];
+      if (branchedId) {
+        if (typeof edit.afterSwipeIndex !== "number") return [{ ...edit, afterMessageId: branchedId }];
+        // An edit made on one swipe goes with that swipe's copy, or stays behind with a swipe that was not copied.
+        const copiedSwipe = sourceToCopiedSwipeIndexes.get(edit.afterMessageId)?.get(edit.afterSwipeIndex);
+        return copiedSwipe === undefined ? [] : [{ ...edit, afterMessageId: branchedId, afterSwipeIndex: copiedSwipe }];
+      }
       return sourceMessageIds.has(edit.afterMessageId) ? [] : [edit];
     });
     // A game's record of one turn's tellings (#6774) follows the copied turn and its swipe indexes.

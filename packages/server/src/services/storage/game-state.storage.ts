@@ -309,6 +309,12 @@ export function createGameStateStorage(db: DB) {
         visibleAnchor?: GameStateVisibleAnchor | null;
         excludeMessageId?: string | null;
         fallbackMessageIds?: string[] | null;
+        /**
+         * Fork: the transcript the state is read for, oldest first. When the visible reply has no
+         * row of its own, the newest earlier message that has one on the swipe it shows is used
+         * before the chat-wide fallbacks, so a discarded swipe's state never comes back.
+         */
+        visibleMessages?: Array<{ id: string; activeSwipeIndex?: number | null }> | null;
       },
     ) {
       const excludeMessageId = options?.excludeMessageId || null;
@@ -332,7 +338,13 @@ export function createGameStateStorage(db: DB) {
         options?.preferLatestVisible && options.visibleAnchor?.messageId
           ? await this.getByChatAndMessage(chatId, options.visibleAnchor.messageId, options.visibleAnchor.swipeIndex)
           : null;
-      const selected = visible ?? (await latestCommitted()) ?? (await latestAny());
+      const selected =
+        visible ??
+        (options?.visibleMessages?.length
+          ? await this.getLatestOnShownSwipes(chatId, options.visibleMessages)
+          : null) ??
+        (await latestCommitted()) ??
+        (await latestAny());
       // A regeneration starts from the reply before the one it replaces, so the Tracker Panel
       // edits made on the replaced reply are laid over that state. Re-run trackers anchors the
       // reply's own swipe, which already holds them.
@@ -340,6 +352,32 @@ export function createGameStateStorage(db: DB) {
         return (await this.applyManualEdits(chatId, excludeMessageId, selected)) ?? selected;
       }
       return selected;
+    },
+
+    /** Fork: the row of the last listed message that has one on the swipe it shows (see getForGeneration). */
+    async getLatestOnShownSwipes(chatId: string, messages: Array<{ id: string; activeSwipeIndex?: number | null }>) {
+      // Ids only first: a chat's rows are large and all but one are thrown away.
+      const rows = await db
+        .select({
+          id: gameStateSnapshots.id,
+          messageId: gameStateSnapshots.messageId,
+          swipeIndex: gameStateSnapshots.swipeIndex,
+          createdAt: gameStateSnapshots.createdAt,
+        })
+        .from(gameStateSnapshots)
+        .where(eq(gameStateSnapshots.chatId, chatId))
+        .orderBy(desc(gameStateSnapshots.createdAt));
+      const newestBySwipe = new Map<string, string>();
+      for (const row of rows) {
+        const key = `${row.messageId}:${row.swipeIndex}`;
+        if (!newestBySwipe.has(key)) newestBySwipe.set(key, row.id);
+      }
+      for (let index = messages.length - 1; index >= 0; index--) {
+        const message = messages[index]!;
+        const id = newestBySwipe.get(`${message.id}:${message.activeSwipeIndex ?? 0}`);
+        if (id) return this.getById(id, chatId);
+      }
+      return null;
     },
 
     /**

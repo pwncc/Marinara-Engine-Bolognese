@@ -22,10 +22,13 @@ import {
 } from "../services/reagent/reagent-approvals.js";
 import {
   REAGENT_MAX_TEXT_FILE_BYTES,
+  anchorForUserEdit,
+  isReagentWorkspaceHeld,
   listDirectory,
   materializeWorkspace,
   readWorkspaceMemory,
   readWorkspaceText,
+  sameUserEditAnchor,
 } from "../services/reagent/reagent-workspace.js";
 
 const memoryBodySchema = z.object({ content: z.string().max(REAGENT_MAX_TEXT_FILE_BYTES) });
@@ -84,37 +87,43 @@ export async function reagentRoutes(app: FastifyInstance) {
     };
   });
 
-  // The user's own edit rides on the transcript like the model's: anchored after the
-  // newest message so it survives swipes of older replies and is kept in fold order.
+  // The user's own edit rides on the transcript like the model's, so it is kept in fold order
+  // and follows swipes, deletes and branches (see anchorForUserEdit for where it lands).
   const saveUserFile = async (chatId: string, path: string, content: string | null) => {
     const chat = await chats.getById(chatId);
     if (!chat) return null;
+    // A reply being written read the file before this edit and may write it again from that copy,
+    // which would silently undo the edit once the reply is saved.
+    if (isReagentWorkspaceHeld(chat.id)) return "busy" as const;
     const messages = await chats.listMessages(chat.id);
-    const metadata = parseMetadata(chat.metadata);
     const edit: ReagentUserFileEdit = {
       path,
       content,
-      afterMessageId: messages.at(-1)?.id ?? null,
+      ...anchorForUserEdit(messages, path),
       at: new Date().toISOString(),
     };
-    // Older edits of the same file anchored to the same message are superseded.
-    const edits = readReagentUserFileEdits(metadata).filter(
-      (entry) => !(entry.path === edit.path && entry.afterMessageId === edit.afterMessageId),
-    );
-    edits.push(edit);
-    await chats.patchMetadata(chat.id, { reagentUserFileEdits: edits.slice(-200) });
+    let edits: ReagentUserFileEdit[] = [];
+    await chats.patchMetadata(chat.id, (current) => {
+      // Older edits of the same file at the same anchor are superseded; a scene's starting files stay.
+      const kept = readReagentUserFileEdits(current).filter((entry) => entry.seed || !sameUserEditAnchor(entry, edit));
+      kept.push(edit);
+      edits = [...kept.filter((entry) => entry.seed), ...kept.filter((entry) => !entry.seed).slice(-200)];
+      return { reagentUserFileEdits: edits };
+    });
     return materializeWorkspace(app.db, chat.id, {
       messages,
-      chatMetadata: { ...metadata, reagentUserFileEdits: edits },
+      chatMetadata: { ...parseMetadata(chat.metadata), reagentUserFileEdits: edits },
       unlessHeld: true,
     });
   };
+  const busy = { error: "A reply is being written. Save again once it has finished." };
 
   app.put<{ Params: { chatId: string } }>("/:chatId/memory", async (req, reply) => {
     const parsed = memoryBodySchema.safeParse(req.body);
     if (!parsed.success) return reply.status(400).send({ error: parsed.error.flatten() });
     const saved = await saveUserFile(req.params.chatId, REAGENT_MEMORY_FILE, parsed.data.content);
     if (!saved) return reply.status(404).send({ error: "Chat not found" });
+    if (saved === "busy") return reply.status(409).send(busy);
     return { memory: await readWorkspaceMemory(saved.workspaceDir) };
   });
 
@@ -123,6 +132,7 @@ export async function reagentRoutes(app: FastifyInstance) {
     if (!parsed.success) return reply.status(400).send({ error: parsed.error.flatten() });
     const saved = await saveUserFile(req.params.chatId, parsed.data.path, parsed.data.content);
     if (!saved) return reply.status(404).send({ error: "Chat not found" });
+    if (saved === "busy") return reply.status(409).send(busy);
     return { path: parsed.data.path, content: saved.state[parsed.data.path] ?? null };
   });
 

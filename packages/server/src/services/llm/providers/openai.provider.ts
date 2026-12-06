@@ -1823,7 +1823,8 @@ export class OpenAIProvider extends BaseLLMProvider {
       if (customGlmEffort) {
         body.reasoning_effort = customGlmEffort;
       } else if (this.hasExplicitReasoningDisable(options.reasoningEffort)) {
-        body.reasoning_effort = "none";
+        // Fork: Fable and Mythos 5 always think, behind a gateway too, so Off sends their lightest level.
+        body.reasoning_effort = /claude-(?:fable|mythos)-5/u.test(capabilityModelId(options.model)) ? "low" : "none";
       } else if (this.shouldSendReasoningEffort(options.model, options.reasoningEffort)) {
         body.reasoning_effort = options.reasoningEffort;
       } else if (

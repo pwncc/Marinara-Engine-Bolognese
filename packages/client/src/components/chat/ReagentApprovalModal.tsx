@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { TerminalSquare } from "lucide-react";
 import { toast } from "sonner";
 import type { ReagentApprovalRequest } from "@marinara-engine/shared";
 import { Modal } from "../ui/Modal";
-import { respondToReagentApproval } from "../../hooks/use-reagent";
+import { respondToReagentApproval, useReagentPendingRequests } from "../../hooks/use-reagent";
 
 export const REAGENT_APPROVAL_EVENT = "marinara:reagent-approval";
 
@@ -14,20 +14,10 @@ const BUTTON_CLASS =
 /** Listens for shell commands that need the user's answer and shows them one at a time. */
 export function ReagentApprovalModal() {
   const { t: localizeUi } = useUiTranslation();
-  const [queue, setQueue] = useState<ReagentApprovalRequest[]>([]);
+  const [queue, setQueue] = useReagentPendingRequests<ReagentApprovalRequest>("approvals", REAGENT_APPROVAL_EVENT);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    const handle = (event: Event) => {
-      const detail = (event as CustomEvent<ReagentApprovalRequest>).detail;
-      if (!detail?.id || typeof detail.command !== "string") return;
-      setQueue((current) => (current.some((entry) => entry.id === detail.id) ? current : [...current, detail]));
-    };
-    window.addEventListener(REAGENT_APPROVAL_EVENT, handle);
-    return () => window.removeEventListener(REAGENT_APPROVAL_EVENT, handle);
-  }, []);
-
-  const current = queue[0] ?? null;
+  const current = queue.find((entry) => typeof entry.command === "string") ?? null;
   const answer = useCallback(
     async (decision: "approved" | "denied") => {
       if (!current) return;

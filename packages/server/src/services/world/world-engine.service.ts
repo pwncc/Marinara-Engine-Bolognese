@@ -18,6 +18,7 @@
 // arc is observable after the fact.
 import {
   DEFAULT_WORLD_ENGINE_CONFIG,
+  PROFESSOR_MARI_ID,
   PROVIDERS,
   getEffectiveCurrentStatus,
   getRelationshipStage,
@@ -100,8 +101,19 @@ export function normalizeWorldEngineConfig(raw: unknown): WorldEngineConfig {
   };
 }
 
+/** The schedule and manual status stored on a character card, if it has a schedule. */
+export function cardPresence(data: unknown): { schedule: WeekSchedule; override: unknown } | null {
+  const extensions = parseJson(parseJson(data).extensions);
+  const schedule = extensions.conversationSchedule;
+  return schedule && typeof schedule === "object"
+    ? { schedule: schedule as WeekSchedule, override: extensions.conversationStatusOverride ?? undefined }
+    : null;
+}
+
 /** True when the character lives in the world under this config. */
 export function isWorldMember(config: WorldEngineConfig, characterId: string): boolean {
+  // The built-in assistant is not a person of the world, and "everyone" must not sweep her in.
+  if (characterId === PROFESSOR_MARI_ID) return false;
   return config.memberCharacterIds === null || config.memberCharacterIds.includes(characterId);
 }
 
@@ -478,8 +490,13 @@ export async function buildWorldSnapshot(
     );
   }
 
-  // Presence: first schedule found for a character across conversation chats.
+  // Presence: the schedule and manual status on the character's own card, which is where they
+  // are kept now. A chat's copy is only a cache that can be stale; it covers cards without one.
   const scheduleById = new Map<string, { schedule: WeekSchedule; override: unknown }>();
+  for (const row of characterRows) {
+    const card = cardPresence(row.data);
+    if (card) scheduleById.set(row.id, card);
+  }
   const allChats = (await chats.list()) as Array<{ id: string; mode?: string | null; metadata?: unknown }>;
   for (const chat of allChats) {
     if (chat.mode !== "conversation") continue;
@@ -747,11 +764,13 @@ export async function executeWorldAction(deps: ExecuteDeps, action: WorldAction)
       if (!post) return null;
       // Digest so the activity carries into normal chats' noodle awareness.
       try {
-        await noodle.createDigest({
+        const digest = await noodle.createDigest({
           accountIds: [accountId],
           content: `${name(characterId)} posted on Noodle: "${shortText(content, 200)}"${imagePrompt ? " (with a photo)" : ""}`,
           sourcePostId: post.id,
         });
+        // A post's digest is only read back when the post names it as its own.
+        await noodle.updatePostMedia(post.id, { metadata: { activityDigestId: digest.id } });
       } catch (error) {
         logger.debug(error, "[world] Digest write failed for post %s", post.id);
       }
@@ -763,7 +782,9 @@ export async function executeWorldAction(deps: ExecuteDeps, action: WorldAction)
           .inject({
             method: "POST",
             url: "/api/noodle/refresh/images",
-            payload: { prompts: [{ id: post.id, prompt: imagePrompt }] },
+            // The id alone: the post carries the draft, and Noodle compiles it with its own style
+            // and appearance rules. Sending the draft as a prompt here bypassed all of that.
+            payload: { prompts: [{ id: post.id }] },
           })
           .then((response) => {
             if (response.statusCode >= 400) {

@@ -884,8 +884,10 @@ import {
 import {
   holdReagentWorkspace,
   materializeWorkspace,
+  readReagentFiles,
   readReagentPromptState,
   reagentWorkspaceDir,
+  rememberMaterializedPath,
 } from "../services/reagent/reagent-workspace.js";
 import {
   createReagentImageTools,
@@ -1751,6 +1753,13 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
           })
           .catch(releaseActiveGenerationAndRethrow);
       }
+      // Living World: writing into a place, a thread or a character's texts pulls the people it
+      // reaches in sooner. This is the route ordinary sends take; the messages route covers the rest.
+      if (userMsg?.id) {
+        void import("../services/world/character-mind.service.js")
+          .then(({ bumpMindsForUserMessage }) => bumpMindsForUserMessage(app.db, input.chatId))
+          .catch((error) => logger.debug(error, "[generate] World mind bump skipped"));
+      }
       // Every later selector, macro, agent and Discord mirror must use the durable public body.
       if (requestChatMode === "roleplay") input.userMessage = userMsg?.content ?? "";
       currentTurnUserMessageId = userMsg?.id ?? null;
@@ -2308,11 +2317,19 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
       const visibleGameStateAnchor = input.regenerateMessageId
         ? resolveRegenerationGameStateAnchor(scopedMessages, input.regenerateMessageId)
         : resolveVisibleGameStateAnchor(allChatMessages);
+      const shownMessagesBefore = <T extends { id: string }>(scoped: T[], all: T[]): T[] => {
+        if (!input.regenerateMessageId) return all;
+        const target = scoped.findIndex((message) => message.id === input.regenerateMessageId);
+        return target < 0 ? scoped : scoped.slice(0, target);
+      };
       const gameStateGenerationOptions = {
         preferLatestVisible: preferLatestVisibleGameState,
         visibleAnchor: visibleGameStateAnchor,
         excludeMessageId: input.regenerateMessageId ?? null,
         fallbackMessageIds: resolveRegenerationGameStateFallbackMessageIds(scopedMessages, input.regenerateMessageId),
+        // Fork: REagent writes a tracker row only on the replies that change something, so the reply
+        // this one follows often has none. Start from the last row on a swipe that is shown.
+        visibleMessages: chatMode === "game" ? null : shownMessagesBefore(scopedMessages, allChatMessages),
       };
       const hierarchicalMapsEnabledForChat = isHierarchicalMapsEnabledForChat(chatMeta);
       const acceptedSpatialTravel = committedSpatialTransition?.travel ?? null;
@@ -2849,9 +2866,20 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
             }
           }
           if (loaded.length) {
-            mappedMessages[i] = {
-              ...mappedMessages[i]!,
-              images: [...(mappedMessages[i]!.images ?? []), ...loaded],
+            // Providers accept pictures on user turns only, and a character's own picture sits on an
+            // assistant turn: it rides on the user turn that follows it (else the one before).
+            const isUser = (index: number) => mappedMessages[index]?.role === "user";
+            let target = i;
+            while (target < mappedMessages.length && !isUser(target)) target += 1;
+            if (target >= mappedMessages.length) {
+              target = i;
+              while (target >= 0 && !isUser(target)) target -= 1;
+            }
+            if (target < 0) continue;
+            // Walking newest to oldest: older pictures go in front of the ones already placed.
+            mappedMessages[target] = {
+              ...mappedMessages[target]!,
+              images: [...loaded, ...(mappedMessages[target]!.images ?? [])],
             };
           }
         }
@@ -2884,7 +2912,26 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
         msg.content = msg.content.replace(/\n([ \t]*\n){2,}/g, "\n\n");
       }
 
-      const allCharacterIds: string[] = JSON.parse(chat.characterIds as string);
+      let allCharacterIds: string[] = JSON.parse(chat.characterIds as string);
+      // Living World: the people who answer at a place are the ones standing in it. The place's
+      // chat only ever gains members (whoever spoke there once), so someone who went home would
+      // still answer in person, and someone who walked in without speaking would not be there.
+      if (chatMeta.worldPlaceScene === true && typeof chatMeta.worldPlaceId === "string") {
+        try {
+          const { createWorldStorage, WORLD_USER_ID } = await import("../services/storage/world.storage.js");
+          const here = (await createWorldStorage(app.db).listMinds())
+            .filter((mind) => mind.placeId === chatMeta.worldPlaceId && mind.id !== WORLD_USER_ID)
+            .map((mind) => mind.id);
+          const present: string[] = [];
+          for (const id of here) if (await chars.getById(id)) present.push(id);
+          // The chat keeps everyone who was ever here, so their earlier lines keep their names.
+          const everyone = [...new Set([...allCharacterIds, ...present])];
+          if (everyone.length !== allCharacterIds.length) await chats.update(chat.id, { characterIds: everyone });
+          allCharacterIds = present;
+        } catch (error) {
+          logger.warn(error, "[generate] Could not read who is at this place; using the chat's members");
+        }
+      }
       let characterIds = resolveActiveCharacterIds(allCharacterIds, chatMeta, {
         mode: chatMode,
         allowEmpty: true,
@@ -3450,6 +3497,19 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
       const reagentPendingStatusUpdates: PresentCharacterUpdate[] = [];
       const reagentPendingRemovals: string[] = [];
       const reagentPendingScene: ReagentScenePatch = {};
+      // Every responder in a turn starts from the same event list, so a later one's list is laid
+      // over the earlier one's rather than replacing it.
+      const mergeReagentScenePatch = (patch: ReagentScenePatch | undefined) => {
+        if (!patch) return;
+        const earlier = reagentPendingScene.recentEvents;
+        Object.assign(reagentPendingScene, patch);
+        if (earlier && patch.recentEvents) {
+          reagentPendingScene.recentEvents = [
+            ...earlier,
+            ...patch.recentEvents.filter((event) => !earlier.includes(event)),
+          ].slice(-12);
+        }
+      };
       let pendingIllustration: Promise<void> | null = null;
       let pendingAdvancedMemory: Promise<void> | null = null;
       const pendingRoleplayMedia: Promise<void>[] = [];
@@ -10013,6 +10073,9 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
                   : undefined,
                 onFileVersion: (path, content) => {
                   reagentFileVersions[path] = content;
+                  // Known to the fold from now on, so a reply that is stopped or fails before it is
+                  // saved does not leave the file behind for the next attempt to read.
+                  void rememberMaterializedPath(input.chatId, path);
                 },
               });
               const reagentNames = new Set(reagentToolDefs.map((tool) => tool.function.name));
@@ -12770,8 +12833,16 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
                 extraUpdate.attachments = [...(Array.isArray(kept) ? kept : []), ...pictures];
               }
             }
-            if (reagentActivity.length > 0) extraUpdate.reagentActivity = reagentActivity;
-            if (Object.keys(reagentFileVersions).length > 0) extraUpdate.reagentFiles = reagentFileVersions;
+            // The extras merge is shallow: a continuation adds to what the reply already journaled, or
+            // the first part's file writes would be reverted by the next fold.
+            const continuedExtra = input.continueMessageId ? parseExtra(savedMsg.extra) : null;
+            if (reagentActivity.length > 0) {
+              const earlier = continuedExtra?.reagentActivity;
+              extraUpdate.reagentActivity = [...(Array.isArray(earlier) ? earlier : []), ...reagentActivity];
+            }
+            if (Object.keys(reagentFileVersions).length > 0) {
+              extraUpdate.reagentFiles = { ...readReagentFiles(continuedExtra), ...reagentFileVersions };
+            }
             // While a rewrite agent holds the reply, each saved message shows its placeholder until its rewrite arrives.
             const heldForRewrite = (message: any) =>
               holdForTextRewrite && !input.impersonate
@@ -13196,7 +13267,7 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
             lastSavedSwipeIndex = genResult.savedSwipeIndex;
             reagentPendingStatusUpdates.push(...(genResult.reagentStatusPatches ?? []));
             reagentPendingRemovals.push(...(genResult.reagentRemovedCharacters ?? []));
-            Object.assign(reagentPendingScene, genResult.reagentScenePatch ?? {});
+            mergeReagentScenePatch(genResult.reagentScenePatch);
             // Rewrite agents rewrite only the last reply, so an earlier responder's held parts show their text again.
             if (holdForTextRewrite)
               for (const part of lastReplyEarlierParts)
@@ -13396,7 +13467,7 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
             lastSavedSwipeIndex = genResult.savedSwipeIndex;
             reagentPendingStatusUpdates.push(...(genResult.reagentStatusPatches ?? []));
             reagentPendingRemovals.push(...(genResult.reagentRemovedCharacters ?? []));
-            Object.assign(reagentPendingScene, genResult.reagentScenePatch ?? {});
+            mergeReagentScenePatch(genResult.reagentScenePatch);
             currentIterationSavedMsg = genResult.savedMsg;
             recordExpressionTarget(genResult.savedMsg, genResult.characterId);
             for (let cmdIndex = 0; cmdIndex < genResult.commands.length; cmdIndex++) {

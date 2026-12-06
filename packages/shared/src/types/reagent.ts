@@ -376,6 +376,13 @@ export interface ReagentUserFileEdit {
   content: string | null;
   /** Null anchors the edit before the first message. A missing message applies the edit at the end. */
   afterMessageId: string | null;
+  /**
+   * Set when the anchor reply itself wrote this file: the edit then belongs to that swipe of the
+   * reply and is left out while another swipe is shown, the same way the swipe's own writes are.
+   */
+  afterSwipeIndex?: number;
+  /** A file a scene started with, copied from its conversation. Kept so the scene's end can tell what it changed. */
+  seed?: boolean;
   at: string;
 }
 

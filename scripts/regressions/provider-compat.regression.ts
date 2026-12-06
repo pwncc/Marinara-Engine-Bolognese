@@ -1116,9 +1116,9 @@ assert.equal(
     toolChoice: "required",
     tools: [testToolDefinition],
   }),
-  "automatic-only",
+  "applied",
 );
-assert.deepEqual(anthropicFableBody.tool_choice, { type: "auto" });
+assert.deepEqual(anthropicFableBody.tool_choice, { type: "any" });
 const anthropicFable51Body: Record<string, unknown> = { thinking: { type: "adaptive" } };
 assert.equal(
   applyAnthropicToolChoice(anthropicFable51Body, {

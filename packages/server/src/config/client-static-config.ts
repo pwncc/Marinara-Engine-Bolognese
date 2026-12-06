@@ -50,6 +50,8 @@ export function createClientStaticOptions(clientDist: string): FastifyStaticOpti
     // stays plain (a few KB).
     preCompressed: true,
     globIgnore: ["**/*.br", "**/*.gz"],
+    // globIgnore only applies to the per-file routes; with the wildcard the copies need their own refusal.
+    allowedPath: (pathName) => !/\.(?:br|gz)$/u.test(pathName),
     setHeaders(res, filePath) {
       // filePath is the copy actually sent, so index.html.br must keep index.html's policy.
       const fileName = basename(filePath).replace(/\.(?:br|gz)$/u, "");

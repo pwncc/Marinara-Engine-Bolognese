@@ -885,12 +885,17 @@ async function buildRefreshPrompt(input: {
     const captionResults = await Promise.all(
       visionCandidates.map(async (attachment) => ({
         attachment,
+        // One picture the caption model fails on must not fail the whole refresh, for as long as
+        // that picture stays in the timeline window: it is attached as an image instead.
         caption: await generateImageCaptionForDataUrl(
           attachment.key,
           attachment.dataUrl,
           input.imageCaptioning,
           AbortSignal.timeout(120_000),
-        ),
+        ).catch((error) => {
+          logger.warn(error, "[noodle] Could not caption a timeline image; attaching it instead");
+          return null;
+        }),
       })),
     );
     visionAttachments = [];
@@ -1332,9 +1337,12 @@ async function generateNoodlePostImage(input: {
     };
   }
 
-  const filePath = saveImageToDisk("noodle", image.base64, image.ext);
+  // An author who is not a character has no gallery of their own. The chat gallery route only
+  // serves pictures that have a gallery row, which these never get, so they showed as broken
+  // images; the global gallery's file route serves straight from its folder.
+  const filePath = saveImageToDisk("global", image.base64, image.ext);
   return {
-    imageUrl: galleryImageUrl(filePath, "noodle"),
+    imageUrl: `/api/global-gallery/file/${encodeURIComponent(basename(filePath.replace(/\\/g, "/")))}`,
     metadata: {
       imageGenerated: true,
       imageProvider: provider,
@@ -1350,7 +1358,9 @@ const noodleImagePromptConfirmationSchema = z.object({
     .array(
       z.object({
         id: z.string().min(1),
-        prompt: z.string().trim().min(1).max(20_000),
+        // Without a prompt the post's own draft goes through the usual compile (style profile,
+        // appearance, negative prompt). A prompt given here is a reviewed one and is used as it is.
+        prompt: z.string().trim().min(1).max(20_000).optional(),
         negativePrompt: z.string().trim().max(20_000).optional(),
       }),
     )
@@ -1742,7 +1752,9 @@ export async function noodleRoutes(app: FastifyInstance) {
           imageConnection,
           app,
           debugMode: parsed.data.debugMode === true,
-          promptOverride,
+          promptOverride: promptOverride.prompt
+            ? { prompt: promptOverride.prompt, negativePrompt: promptOverride.negativePrompt }
+            : undefined,
         });
         await noodle.updatePostMedia(post.id, {
           imageUrl: generatedImage.imageUrl,
@@ -1926,6 +1938,9 @@ export async function noodleRoutes(app: FastifyInstance) {
         activeAccountIds: activeAccounts.map((account) => account.id),
         prompt: promptForLog,
       });
+      await noodle
+        .pruneRefreshRuns()
+        .catch((error) => logger.debug(error, "[noodle] Could not prune old refresh runs"));
       const runId = run.id;
       const timelineMaxTokens = clampGenerationMaxOutputTokens({
         provider: conn.provider as APIProvider,

@@ -77,6 +77,8 @@ import { chatBackgroundMetadataToUrl, chatBackgroundUrlToMetadata } from "../../
 import { useLocationBackgroundPinFollower } from "../../hooks/use-location-background-pins";
 import { useChatGalleryBackgroundPins } from "../../hooks/use-chat-gallery-owners";
 import { useGameStateStore } from "../../stores/game-state.store";
+import { useGameStateFollowsTranscript } from "../../hooks/use-game-state-follows-transcript";
+import { useMessageEditorScrollPin } from "../../hooks/use-message-editor-scroll-pin";
 import { toast } from "sonner";
 import { Check, X } from "lucide-react";
 import {
@@ -2569,8 +2571,15 @@ const LocalChatArea = memo(function LocalChatArea({
   }, [characterMap, expressionAvatarSpriteMap, expressionAvatarsEnabled, personaInfo?.id, personaInfo?.name]);
   const shouldRefreshGameStateOnSwipe = isGameChat || Boolean(chatMeta.enableAgents);
 
+  // Fork: a chat whose tracker is on screen is kept current too (a conversation's status strip,
+  // REagent's status rows), not only chats that run tracker agents.
+  useGameStateFollowsTranscript(activeChatId, !isGameChat);
+  // Fork: dragging the caret in a phone's edit box scrolls the box, not the transcript under it.
+  useMessageEditorScrollPin();
+
   const refreshVisibleGameState = useCallback(async () => {
-    if (!shouldRefreshGameStateOnSwipe || !activeChatId) return;
+    if (!activeChatId) return;
+    if (!shouldRefreshGameStateOnSwipe && useGameStateStore.getState().current?.chatId !== activeChatId) return;
     try {
       const gs = await api.get<import("@marinara-engine/shared").GameState | null>(`/chats/${activeChatId}/game-state`);
       if (useChatStore.getState().activeChatId !== activeChatId) return;

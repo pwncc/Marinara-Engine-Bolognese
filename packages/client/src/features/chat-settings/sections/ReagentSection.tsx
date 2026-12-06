@@ -113,9 +113,16 @@ export function ReagentSection({ chatId, settings, questions, provider, onChange
   const workspace = useReagentWorkspace(chatId, settings.enabled);
   const nativeTools = provider ? supportsNativeToolCalls(provider) : true;
 
-  useEffect(() => setAllowDraft(settings.shellAllow.join("\n")), [settings.shellAllow]);
-  useEffect(() => setDenyDraft(settings.shellDeny.join("\n")), [settings.shellDeny]);
-  useEffect(() => setRootsDraft(settings.writableRoots.join("\n")), [settings.writableRoots]);
+  // The settings object is rebuilt on every drawer render, so the drafts follow the saved text and
+  // not the array: a re-render while typing must not put the saved value back.
+  const savedAllow = settings.shellAllow.join("\n");
+  const savedDeny = settings.shellDeny.join("\n");
+  const savedRoots = settings.writableRoots.join("\n");
+  useEffect(() => setAllowDraft(savedAllow), [savedAllow]);
+  useEffect(() => setDenyDraft(savedDeny), [savedDeny]);
+  useEffect(() => setRootsDraft(savedRoots), [savedRoots]);
+  // A file opened before it has been read would be saved over with an empty or older copy.
+  const filesReady = workspace.isSuccess && !workspace.isFetching;
 
   const patch = (next: Partial<ReagentSettings>) => onChange({ ...settings, ...next });
   const setFamily = (family: ReagentToolFamily, enabled: boolean) =>
@@ -157,6 +164,7 @@ export function ReagentSection({ chatId, settings, questions, provider, onChange
                 <button
                   type="button"
                   className={BUTTON_CLASS}
+                  disabled={!filesReady}
                   onClick={() =>
                     setEditing({
                       path: REAGENT_MEMORY_FILE,
@@ -173,6 +181,7 @@ export function ReagentSection({ chatId, settings, questions, provider, onChange
                 <button
                   type="button"
                   className={BUTTON_CLASS}
+                  disabled={!filesReady}
                   onClick={() =>
                     setEditing({
                       path: REAGENT_SIMULATION_FILE,
@@ -210,6 +219,7 @@ export function ReagentSection({ chatId, settings, questions, provider, onChange
                           type="button"
                           className={BUTTON_CLASS}
                           title={dossier.path}
+                          disabled={!filesReady}
                           onClick={() =>
                             setEditing({
                               path: dossier.path,

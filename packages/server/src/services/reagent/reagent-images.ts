@@ -565,8 +565,9 @@ function settingsGuide(connection: DescribedConnection, illustrationSize: { widt
           ? " With neither, the size follows the head count in the prompt: one person portrait, two square, three or more landscape."
           : ""
       }`,
-      `- \`steps\` 1-50 (connection: ${novelai.steps}). 28 or fewer at these sizes is free on an Opus subscription; more costs Anlas.`,
-      `- \`guidance\` 0-10 (connection: ${novelai.promptGuidance}). 5-6 is the normal range; lower is softer and looser, higher is sharper and more literal and breaks when pushed.`,
+      // Unset on the connection means the engine picks the model's recommended value.
+      `- \`steps\` 1-50 (connection: ${novelai.steps ?? "the model's default"}). 28 or fewer at these sizes is free on an Opus subscription; more costs Anlas.`,
+      `- \`guidance\` 0-10 (connection: ${novelai.promptGuidance ?? "the model's default"}). 5-6 is the normal range; lower is softer and looser, higher is sharper and more literal and breaks when pushed.`,
       `- \`guidance_rescale\` 0-1 (connection: ${novelai.promptGuidanceRescale}), tames oversaturated colour at high guidance.`,
       `- \`sampler\` (connection: ${novelai.sampler}): ${NOVELAI_SAMPLER_OPTIONS.map((option) => option.value)
         .filter(Boolean)

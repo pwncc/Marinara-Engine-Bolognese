@@ -1202,6 +1202,20 @@ export function buildReagentPromptBlock(input: {
 
 // ── Execution ──
 
+/**
+ * A short or partial name for the same person: every word of the shorter name is a whole word of
+ * the longer one ("Sam" for "Sam Carter"). Never a piece of a word, so "Sam" is not "Samantha".
+ */
+export function sharesWholeName(a: string, b: string): boolean {
+  const words = (value: string) =>
+    value
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter(Boolean);
+  const [short, long] = [words(a), words(b)].sort((left, right) => left.length - right.length);
+  return short!.length > 0 && short!.every((word) => long!.includes(word));
+}
+
 export function createReagentExecutor(deps: ReagentExecutorDeps) {
   const chats = createChatsStorage(deps.db);
   const lorebooks = createLorebooksStorage(deps.db);
@@ -1225,7 +1239,7 @@ export function createReagentExecutor(deps: ReagentExecutorDeps) {
     return (
       tracker.find((row) => row.name.toLowerCase() === wanted) ??
       tracker.find((row) => row.characterId === name.trim()) ??
-      tracker.find((row) => row.name.toLowerCase().includes(wanted) || wanted.includes(row.name.toLowerCase())) ??
+      tracker.find((row) => sharesWholeName(row.name, wanted)) ??
       null
     );
   };
@@ -1237,9 +1251,7 @@ export function createReagentExecutor(deps: ReagentExecutorDeps) {
       if (exact) return exact;
       const tracked = tracker.find((row) => row.name.toLowerCase() === wanted);
       if (tracked) return { id: tracked.characterId, name: tracked.name };
-      const partial = deps.characters.find(
-        (character) => character.name.toLowerCase().includes(wanted) || wanted.includes(character.name.toLowerCase()),
-      );
+      const partial = deps.characters.find((character) => sharesWholeName(character.name, wanted));
       if (partial) return partial;
       const partialRow = findTrackerRow(name);
       if (partialRow) return { id: partialRow.characterId, name: partialRow.name };
@@ -1288,9 +1300,7 @@ export function createReagentExecutor(deps: ReagentExecutorDeps) {
     const wanted = [...new Set([raw, findCharacter(raw)?.name ?? ""].map(dossierSlug).filter(Boolean))];
     const found =
       wanted.find((slug) => files.includes(slug)) ??
-      files.find((file) =>
-        wanted.some((slug) => file.startsWith(slug) || slug.startsWith(file) || file.split("-").includes(slug)),
-      );
+      files.find((file) => wanted.some((slug) => sharesWholeName(file, slug)));
     return found ? `${REAGENT_CHARACTER_NOTES_DIR}/${found}.md` : null;
   }
 
@@ -1366,7 +1376,9 @@ export function createReagentExecutor(deps: ReagentExecutorDeps) {
     if (occurrences > 1 && args.replace_all !== true) {
       throw new Error(`old_text appears ${occurrences} times; include more context or set replace_all.`);
     }
-    const next = args.replace_all === true ? current.split(oldText).join(newText) : current.replace(oldText, newText);
+    // A function, so "$&" and "$1" in the new text stay text instead of being read as patterns.
+    const next =
+      args.replace_all === true ? current.split(oldText).join(newText) : current.replace(oldText, () => newText);
     if (Buffer.byteLength(next, "utf8") > REAGENT_MAX_TEXT_FILE_BYTES) throw new Error("Files are limited to 256 KB.");
     await writeFile(absolute, next, "utf8");
     await journalWorkspaceWrite(absolute, workspaceRelative, next);
@@ -1517,9 +1529,20 @@ export function createReagentExecutor(deps: ReagentExecutorDeps) {
       args,
     );
     if (!update) throw new Error("Nothing to update; include at least one field.");
-    deps.onStatusPatch(update);
     const row = tracker.find((entry) => entry.characterId === character.id);
-    if (row) Object.assign(row, update);
+    // The tracker merge replaces limbs whole, so one limb's update carries the others with it.
+    if (update.limbs && row?.limbs) update.limbs = { ...row.limbs, ...update.limbs };
+    deps.onStatusPatch(update);
+    if (row) {
+      // The local copy keeps the bars this call did not mention, for later calls in the same reply.
+      const stats = update.stats
+        ? [
+            ...(row.stats ?? []).filter((stat) => !update.stats!.some((changed) => changed.name === stat.name)),
+            ...update.stats,
+          ]
+        : row.stats;
+      Object.assign(row, update, { stats });
+    }
     const { characterId: _id, name: _name, ...fields } = update;
     return {
       result: ok(`${character.name}'s tracker will be updated with this reply: ${JSON.stringify(fields)}`),
@@ -1578,7 +1601,14 @@ export function createReagentExecutor(deps: ReagentExecutorDeps) {
     }>;
     const existing = entries.find((entry) => entry.name.toLowerCase() === name.toLowerCase());
     if (existing) {
-      const nextContent = args.mode === "append" ? `${existing.content.trimEnd()}\n${content}` : content;
+      // The lorebook is not part of the journal: a regenerated reply appends again, so a line that is
+      // already there is not added a second time.
+      const nextContent =
+        args.mode !== "append"
+          ? content
+          : existing.content.includes(content)
+            ? existing.content
+            : `${existing.content.trimEnd()}\n${content}`;
       const currentKeys = Array.isArray(existing.keys) ? existing.keys.map(String) : [];
       await lorebooks.updateEntry(existing.id, {
         content: nextContent,
@@ -2192,6 +2222,9 @@ ${clip(content)}`),
       prospect: args.prospect === true,
     });
     const state = await loadSimulation();
+    // Moods fade by the clock set_scene advances. Without that tool nothing would ever move it,
+    // so each new feeling counts as a beat and the older ones fade behind it.
+    if (!deps.settings.tools.simulation) state.tick += 1;
     const key = keyFor(state.moods, name);
     const stamp = sceneStamp();
     state.moods[key] = {

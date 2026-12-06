@@ -3438,6 +3438,20 @@ export function createNoodleStorage(db: DB) {
         .map(mapDigest);
     },
 
+    /**
+     * Fork: every refresh keeps its whole prompt and raw answers, and only the newest finished one
+     * is read back. Keep a few for debugging and drop the rest, so the table stops growing.
+     */
+    async pruneRefreshRuns(keep = 20): Promise<void> {
+      const rows = await db
+        .select({ id: noodleRefreshRuns.id })
+        .from(noodleRefreshRuns)
+        .orderBy(desc(noodleRefreshRuns.createdAt));
+      for (const row of rows.slice(keep)) {
+        await db.delete(noodleRefreshRuns).where(eq(noodleRefreshRuns.id, row.id));
+      }
+    },
+
     async createRefreshRun(input: { activeAccountIds: string[]; prompt: string }): Promise<NoodleRefreshRun> {
       const timestamp = now();
       const id = newId();

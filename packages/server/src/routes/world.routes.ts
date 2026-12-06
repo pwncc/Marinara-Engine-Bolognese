@@ -13,7 +13,10 @@ import {
   loadWorldEngineConfig,
   loadWorldEngineState,
   normalizeWorldEngineConfig,
+  isWorldMember,
   resolveWorldProvider,
+  resolveWorldUser,
+  runWorldCycleExclusive,
   runWorldTick,
   saveWorldEngineConfig,
 } from "../services/world/world-engine.service.js";
@@ -38,19 +41,34 @@ export async function worldRoutes(app: FastifyInstance) {
     for (const row of rows) {
       names[row.id] = parseCharacterName(row.data) ?? "Unknown";
     }
+    // The human is in bonds and events under their own id.
+    names[WORLD_USER_ID] = (await resolveWorldUser(app.db)).name;
     return names;
   };
 
   // ── World feed (the observable history) ──
-  app.get<{ Querystring: { characterId?: string; kind?: string; limit?: string } }>("/feed", async (req) => {
-    const limit = req.query.limit ? Number.parseInt(req.query.limit, 10) : 100;
-    const events = await world.listEvents({
-      limit: Number.isFinite(limit) ? limit : 100,
-      characterId: req.query.characterId || undefined,
-      kind: req.query.kind || undefined,
-    });
-    return { events, names: await buildNameMap() };
-  });
+  app.get<{ Querystring: { characterId?: string; kind?: string; kinds?: string; limit?: string } }>(
+    "/feed",
+    async (req) => {
+      const limit = req.query.limit ? Number.parseInt(req.query.limit, 10) : 100;
+      const events = await world.listEvents({
+        limit: Number.isFinite(limit) ? limit : 100,
+        characterId: req.query.characterId || undefined,
+        kind: req.query.kind || undefined,
+        // Filtered here, before the limit: a filter applied to the newest page alone comes up empty
+        // whenever thoughts and activity crowd the kind out of it.
+        kinds: req.query.kinds ? req.query.kinds.split(",").filter(Boolean) : undefined,
+      });
+      return { events, names: await buildNameMap() };
+    },
+  );
+
+  // What a client watches to learn that the world did something on its own (a text, a scene line,
+  // a new thread), so it can read its chats again without a page reload.
+  app.get("/pulse", async () => ({
+    enabled: (await loadWorldEngineConfig(app.db)).enabled,
+    latest: await world.latestEventId(),
+  }));
 
   // ── City: places + who's where + wallets/jobs ──
   app.get("/city", async () => {
@@ -132,8 +150,9 @@ export async function worldRoutes(app: FastifyInstance) {
     const provider = await resolveWorldProvider(app.db, config);
     const timeline = await world.pendingActionStats();
     const atmosphere = await getAtmosphere(app.db, config.weatherLocation);
+    // Minds of characters only: the human's own row marks where they are, and is not a mind.
     const mindRows = (await world.listMinds()).filter(
-      (mind) => config.memberCharacterIds === null || config.memberCharacterIds.includes(mind.id),
+      (mind) => mind.id !== WORLD_USER_ID && isWorldMember(config, mind.id),
     );
     const nextWakes = mindRows
       .map((mind) => mind.nextWakeAt)
@@ -246,8 +265,13 @@ export async function worldRoutes(app: FastifyInstance) {
   // ── Reset the world: wipe all Living World state (events, relationships,
   //    minds, queued actions), the world chats, their folder, and — when asked —
   //    the Noodle timeline. Config is preserved. ──
-  app.post<{ Body: { resetNoodle?: boolean } }>("/reset", async (req) => {
-    const resetNoodle = (req.body as { resetNoodle?: boolean } | undefined)?.resetNoodle !== false;
+  app.post<{ Body: { resetNoodle?: boolean } }>("/reset", async (req) =>
+    // One at a time with the world's own cycle: a wake still running would otherwise finish
+    // afterwards and write into the chats and rows this has just removed.
+    runWorldCycleExclusive(() => resetWorldState(req.body)),
+  );
+  const resetWorldState = async (body: { resetNoodle?: boolean } | undefined) => {
+    const resetNoodle = body?.resetNoodle !== false;
     const chats = createChatsStorage(app.db);
     const noodle = createNoodleStorage(app.db);
     const folders = createChatFoldersStorage(app.db);
@@ -261,7 +285,9 @@ export async function worldRoutes(app: FastifyInstance) {
         meta?.worldLifeChat === true ||
         meta?.worldDmThread === true ||
         meta?.worldGroupThread === true ||
-        meta?.worldPlaceScene === true
+        meta?.worldPlaceScene === true ||
+        // The characters' texts with you are world chats too, and would come back with their history.
+        meta?.worldUserDm === true
       ) {
         await chats.remove(chat.id);
         removedChats += 1;
@@ -279,5 +305,5 @@ export async function worldRoutes(app: FastifyInstance) {
     invalidateMindsInit();
 
     return { ok: true, removedChats, resetNoodle };
-  });
+  };
 }

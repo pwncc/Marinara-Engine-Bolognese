@@ -293,6 +293,8 @@ export function rejectsFinalAssistantMessage(provider: string, model: string): b
     // always goes into the history. https://platform.claude.com/docs/en/build-with-claude/thinking
     (provider === "anthropic" && /claude-(?:opus|sonnet|haiku)-4[.-]5(?:$|[-:])/u.test(capabilityModelId(model))) ||
     isClaudeStrictRequestModel(model) ||
+    // Fork: Fable and Mythos 5 refuse a prefill behind a gateway as well, not only on the Anthropic connection.
+    /(?:^|\/)claude-(?:fable|mythos)-5(?:$|[-.:])/u.test(capabilityModelId(model)) ||
     isGeminiStrictRequestModel(model, provider)
   );
 }

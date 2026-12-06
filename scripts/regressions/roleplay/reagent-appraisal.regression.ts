@@ -4,7 +4,7 @@
 // friendly roleplay that is nearly every event, so a character's tracked emotion read "gratitude"
 // for the whole chat, and it stood there after the feeling itself had faded in the ledger.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_REAGENT_SETTINGS } from "../../../packages/shared/src/index.js";
@@ -15,7 +15,26 @@ import {
   createReagentExecutor,
   drawTurnShape,
   reagentToolDefinitions,
+  sharesWholeName,
 } from "../../../packages/server/src/services/reagent/reagent-tools.js";
+import { judgeCommand } from "../../../packages/server/src/services/reagent/reagent-shell.js";
+
+// ── a short name is the same person only as whole words ──
+assert.equal(sharesWholeName("Sam Carter", "sam"), true);
+assert.equal(sharesWholeName("Sam", "Samantha"), false, "a name inside another name is someone else");
+assert.equal(sharesWholeName("sam-carter", "carter"), true, "dossier file names match the same way");
+assert.equal(sharesWholeName("", "sam"), false);
+
+// ── an allow pattern vouches for one command, not for what is chained after it ──
+const shell = {
+  ...DEFAULT_REAGENT_SETTINGS,
+  shellPolicy: "allowlist" as const,
+  shellAllow: ["^git status"],
+  shellDeny: [],
+};
+assert.equal(judgeCommand("git status --short", shell), "run");
+assert.equal(judgeCommand("git status && del /s /q data", shell), "refuse");
+assert.equal(judgeCommand("git status | more", { ...shell, shellPolicy: "ask" }), "ask");
 
 const event = { impact: 3, agency: "other", expected: true, control: 50 } as const;
 
@@ -186,6 +205,16 @@ try {
   const afterHand = patches.length;
   await call("set_scene", { time: "19:00" });
   assert.equal(patches.length, afterHand, "set_scene leaves a hand-set emotion alone");
+
+  // one limb's update carries the others: the tracker replaces the limbs of a row whole
+  await call("set_character_status", { character: "Mira", limbs: { "right leg": "bandaged" } });
+  await call("set_character_status", { character: "Mira", limbs: { "left hand": "holding a mug" } });
+  assert.deepEqual(patches.at(-1)!.limbs, { "right leg": "bandaged", "left hand": "holding a mug" });
+
+  // replacement text is text: "$&" must not paste the matched text back in
+  assert.ok((await call("write_file", { path: "price.txt", content: "cost: TBD" })).ok);
+  assert.ok((await call("edit_file", { path: "price.txt", old_text: "TBD", new_text: "$& and $1" })).ok);
+  assert.equal(readFileSync(join(workspaceDir, "price.txt"), "utf8"), "cost: $& and $1");
 } finally {
   rmSync(workspaceDir, { recursive: true, force: true });
 }

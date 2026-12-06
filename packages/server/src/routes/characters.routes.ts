@@ -62,6 +62,7 @@ import {
 import { createConnectionsStorage } from "../services/storage/connections.storage.js";
 import { createLorebooksStorage } from "../services/storage/lorebooks.storage.js";
 import { createNoodleStorage } from "../services/storage/noodle.storage.js";
+import { createWorldStorage } from "../services/storage/world.storage.js";
 import { createPromptOverridesStorage } from "../services/storage/prompt-overrides.storage.js";
 import {
   CHARACTERS_EMOJI_SHEET,
@@ -2111,6 +2112,20 @@ export async function charactersRoutes(app: FastifyInstance) {
       await createNoodleStorage(app.db).deleteAccountByEntity("character", id);
     } catch (err) {
       logger.error(err, "Failed to clean up Noodle account for deleted character %s", id);
+    }
+    // The Living World loses them too: their mind, bonds and home (with the home's own chat).
+    // Their threads with others stay as history; nobody is shown a thread with them any more.
+    try {
+      const homeId = await createWorldStorage(app.db).purgeCharacter(id);
+      if (homeId) {
+        const chats = createChatsStorage(app.db);
+        for (const chat of (await chats.list()) as Array<{ id: string; metadata?: unknown }>) {
+          const meta = typeof chat.metadata === "string" ? JSON.parse(chat.metadata) : (chat.metadata ?? {});
+          if (meta?.worldPlaceScene === true && meta.worldPlaceId === homeId) await chats.remove(chat.id);
+        }
+      }
+    } catch (err) {
+      logger.error(err, "Failed to clean up the Living World state of deleted character %s", id);
     }
     for (const image of galleryImages) {
       await unlinkGalleryFileIfUnreferenced({ db: app.db, filePath: image.filePath });

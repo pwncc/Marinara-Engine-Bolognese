@@ -1,6 +1,7 @@
 // ──────────────────────────────────────────────
 // Living World engine — React Query hooks
 // ──────────────────────────────────────────────
+import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   CharacterRelationshipRecord,
@@ -9,7 +10,9 @@ import type {
   WorldEventRecord,
 } from "@marinara-engine/shared";
 import { api } from "../lib/api-client";
+import { useChatStore } from "../stores/chat.store";
 import { useUIStore } from "../stores/ui.store";
+import { chatKeys } from "./use-chats";
 
 export const worldKeys = {
   all: ["world"] as const,
@@ -115,12 +118,49 @@ export function useWorldStatus() {
   });
 }
 
-export function useWorldFeed(characterId: string | null) {
+/** Read the chats the world writes to again: the list (new threads, unread marks) and the open chat. */
+function refreshChatsAfterWorldActivity(qc: ReturnType<typeof useQueryClient>) {
+  void qc.invalidateQueries({ queryKey: chatKeys.list() });
+  const activeChatId = useChatStore.getState().activeChatId;
+  // A reply being written owns its own transcript updates.
+  if (!activeChatId || useChatStore.getState().abortControllers.has(activeChatId)) return;
+  void qc.invalidateQueries({ queryKey: chatKeys.messages(activeChatId) });
+  void qc.invalidateQueries({ queryKey: chatKeys.messageCount(activeChatId) });
+}
+
+/**
+ * The world acts on its own schedule on the server: a character texts you, speaks in the place you
+ * are standing in, opens a new thread. Nothing tells the page, so it asks every so often whether
+ * anything happened and reads its chats again when it did.
+ */
+export function useWorldPulse() {
+  const qc = useQueryClient();
+  const { data } = useQuery({
+    queryKey: [...worldKeys.all, "pulse"] as const,
+    queryFn: () => api.get<{ enabled: boolean; latest: string | null }>("/world/pulse"),
+    refetchInterval: (query) => (query.state.data?.enabled ? 20_000 : 5 * 60_000),
+    staleTime: 10_000,
+  });
+  const seen = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (!data) return;
+    const first = seen.current === undefined;
+    const changed = seen.current !== data.latest;
+    seen.current = data.latest;
+    if (first || !changed) return;
+    refreshChatsAfterWorldActivity(qc);
+    void qc.invalidateQueries({ queryKey: worldKeys.all, predicate: (query) => query.queryKey[1] !== "pulse" });
+  }, [data, qc]);
+}
+
+export function useWorldFeed(characterId: string | null, kinds: string[] | null = null) {
   const visible = useWorldPanelVisible();
   return useQuery({
-    queryKey: worldKeys.feed(characterId),
+    queryKey: [...worldKeys.feed(characterId), kinds?.join(",") ?? "all"] as const,
     queryFn: () =>
-      api.get<WorldFeedResponse>(`/world/feed?limit=120${characterId ? `&characterId=${characterId}` : ""}`),
+      api.get<WorldFeedResponse>(
+        `/world/feed?limit=120${characterId ? `&characterId=${characterId}` : ""}${kinds ? `&kinds=${kinds.join(",")}` : ""}`,
+      ),
     refetchInterval: visible ? 15_000 : false,
     staleTime: 5_000,
   });
@@ -171,6 +211,7 @@ export function useRunWorldTick() {
     mutationFn: () => api.post<WorldTickResponse>("/world/tick", {}),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: worldKeys.all });
+      refreshChatsAfterWorldActivity(qc);
     },
   });
 }

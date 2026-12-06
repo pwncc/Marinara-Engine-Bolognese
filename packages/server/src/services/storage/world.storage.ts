@@ -278,6 +278,25 @@ export function createWorldStorage(db: DB) {
     },
 
     /** Wipe all Living World state: events, relationships, queue, minds, places. */
+    /**
+     * Take one character out of the world: their mind, their bonds and their home.
+     * Returns the home's id so its chat can go with it.
+     */
+    async purgeCharacter(characterId: string): Promise<string | null> {
+      const home = await this.getHomePlace(characterId);
+      await db.delete(characterMinds).where(eq(characterMinds.id, characterId));
+      await db
+        .delete(characterRelationships)
+        .where(
+          or(
+            eq(characterRelationships.aCharacterId, characterId),
+            eq(characterRelationships.bCharacterId, characterId),
+          ),
+        );
+      if (home) await db.delete(worldPlaces).where(eq(worldPlaces.id, home.id));
+      return home?.id ?? null;
+    },
+
     async resetWorld(): Promise<void> {
       await db.delete(worldActions);
       await db.delete(worldEvents);
@@ -551,7 +570,7 @@ export function createWorldStorage(db: DB) {
     },
 
     async listEvents(
-      options: { limit?: number; characterId?: string; kind?: string; excludeKinds?: string[] } = {},
+      options: { limit?: number; characterId?: string; kind?: string; kinds?: string[]; excludeKinds?: string[] } = {},
     ): Promise<WorldEventRecord[]> {
       const limit = Math.max(1, Math.min(500, options.limit ?? 100));
       const rows = await db.select().from(worldEvents).orderBy(desc(worldEvents.createdAt));
@@ -559,6 +578,10 @@ export function createWorldStorage(db: DB) {
       // Filter BEFORE slicing so the limit counts eligible events, not rows of
       // any kind (otherwise a burst of `thought`/`say` starves a recap window).
       if (options.kind) events = events.filter((event) => event.kind === options.kind);
+      if (options.kinds?.length) {
+        const wanted = new Set(options.kinds);
+        events = events.filter((event) => wanted.has(event.kind));
+      }
       if (options.excludeKinds?.length) {
         const excluded = new Set(options.excludeKinds);
         events = events.filter((event) => !excluded.has(event.kind));
@@ -567,6 +590,16 @@ export function createWorldStorage(db: DB) {
         events = events.filter((event) => event.characterIds.includes(options.characterId!));
       }
       return events.slice(0, limit);
+    },
+
+    /** The newest event's id, read without loading the log: what a client polls to see that something happened. */
+    async latestEventId(): Promise<string | null> {
+      const rows = await db
+        .select({ id: worldEvents.id })
+        .from(worldEvents)
+        .orderBy(desc(worldEvents.createdAt))
+        .limit(1);
+      return rows[0] ? String(rows[0].id) : null;
     },
 
     /**

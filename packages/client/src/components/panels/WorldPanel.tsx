@@ -734,6 +734,18 @@ function CityMap() {
     setScale(1);
     setOffset({ x: 0, y: 0 });
   };
+  // React listens to the wheel passively, where preventDefault does nothing and the panel scrolls
+  // along with the zoom. A listener of our own may stop the scroll.
+  const [mapElement, setMapElement] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!mapElement) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      setScale((s) => Math.min(4, Math.max(0.6, s * (event.deltaY < 0 ? 1.12 : 0.9))));
+    };
+    mapElement.addEventListener("wheel", onWheel, { passive: false });
+    return () => mapElement.removeEventListener("wheel", onWheel);
+  }, [mapElement]);
 
   if (isLoading) {
     return (
@@ -752,10 +764,7 @@ function CityMap() {
   return (
     <div
       className="relative h-[22rem] w-full touch-none select-none overflow-hidden rounded-lg border border-[var(--border)]/60 bg-[radial-gradient(circle_at_50%_40%,var(--secondary)_0%,var(--background)_100%)]"
-      onWheel={(e) => {
-        e.preventDefault();
-        zoomBy(e.deltaY < 0 ? 1.12 : 0.9);
-      }}
+      ref={setMapElement}
       onPointerDown={(e) => {
         // Let clicks on place buttons through; drag only on the open map.
         if ((e.target as HTMLElement).closest("[data-place-node]")) return;
@@ -987,7 +996,8 @@ function CityView() {
                   : place.description || place.name
               }
             >
-              <div className="flex items-center gap-1.5">
+              {/* Room on the right for the Go button laid over this corner. */}
+              <div className={cn("flex items-center gap-1.5", youAreHere ? "pr-32" : "pr-10")}>
                 {place.ownerId ? (
                   <Building2 size="0.75rem" className="shrink-0 text-indigo-400" />
                 ) : (
@@ -1129,12 +1139,10 @@ export function WorldPanel() {
   const [filterCharacterId, setFilterCharacterId] = useState<string | null>(null);
   const [kindFilter, setKindFilter] = useState("all");
 
-  const { data: feed, isLoading: feedLoading } = useWorldFeed(filterCharacterId);
-  const filteredEvents = useMemo(() => {
-    const kinds = KIND_FILTERS.find((filter) => filter.key === kindFilter)?.kinds ?? null;
-    const events = feed?.events ?? [];
-    return kinds ? events.filter((event) => kinds.includes(event.kind)) : events;
-  }, [feed?.events, kindFilter]);
+  // The server filters by kind before it cuts the list to the newest 120.
+  const feedKinds = KIND_FILTERS.find((filter) => filter.key === kindFilter)?.kinds ?? null;
+  const { data: feed, isLoading: feedLoading } = useWorldFeed(filterCharacterId, feedKinds);
+  const filteredEvents = useMemo(() => feed?.events ?? [], [feed?.events]);
   const { data: bonds, isLoading: bondsLoading } = useWorldRelationships();
 
   const needsSetup = !!status && (!status.config.connectionId || !status.config.enabled);

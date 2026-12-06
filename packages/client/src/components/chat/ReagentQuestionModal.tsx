@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { MessageCircleQuestion } from "lucide-react";
 import { toast } from "sonner";
 import type { ReagentQuestionRequest } from "@marinara-engine/shared";
 import { Modal } from "../ui/Modal";
-import { respondToReagentQuestion } from "../../hooks/use-reagent";
+import { respondToReagentQuestion, useReagentPendingRequests } from "../../hooks/use-reagent";
 
 export const REAGENT_QUESTION_EVENT = "marinara:reagent-question";
 
@@ -18,22 +18,12 @@ const TEXTAREA_CLASS =
 /** The character's questions to the user, asked while it reasons; generation waits for each answer. */
 export function ReagentQuestionModal() {
   const { t: localizeUi } = useUiTranslation();
-  const [queue, setQueue] = useState<ReagentQuestionRequest[]>([]);
+  const [queue, setQueue] = useReagentPendingRequests<ReagentQuestionRequest>("questions", REAGENT_QUESTION_EVENT);
   const [other, setOther] = useState("");
   const [writing, setWriting] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    const handle = (event: Event) => {
-      const detail = (event as CustomEvent<ReagentQuestionRequest>).detail;
-      if (!detail?.id || typeof detail.question !== "string") return;
-      setQueue((current) => (current.some((entry) => entry.id === detail.id) ? current : [...current, detail]));
-    };
-    window.addEventListener(REAGENT_QUESTION_EVENT, handle);
-    return () => window.removeEventListener(REAGENT_QUESTION_EVENT, handle);
-  }, []);
-
-  const current = queue[0] ?? null;
+  const current = queue.find((entry) => typeof entry.question === "string") ?? null;
   const answer = useCallback(
     async (value: string | null) => {
       if (!current) return;

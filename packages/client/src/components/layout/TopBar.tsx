@@ -546,6 +546,8 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
             window.dispatchEvent(new Event("marinara:home-professor-mari-close"));
             setActiveChatId(null);
             openNoodle();
+            // On a phone the Chats sheet covers the page, so Noodle would open underneath it.
+            if (mobileTopbarNavigation) setSidebarOpen(false);
           }}
           aria-pressed={noodleOpen}
           data-tour="noodle-tab"

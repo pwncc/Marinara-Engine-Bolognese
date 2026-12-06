@@ -193,8 +193,7 @@ export function isClaudeStrictRequestModel(model: string): boolean {
   return (
     isClaudeOpus55Model(model) ||
     isClaudeSonnet55Model(model) ||
-    // Fork: every Fable and Mythos 5 release, not 5.2 alone (a gateway may still serve 5.1).
-    /(?:^|\/)claude-(?:fable|mythos)-5(?:$|[-.:])/u.test(capabilityModelId(model))
+    /(?:^|\/)claude-(?:fable|mythos)-5[.-]2(?:$|[-:])/u.test(capabilityModelId(model))
   );
 }
 

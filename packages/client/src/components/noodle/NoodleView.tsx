@@ -71,6 +71,9 @@ import {
 } from "@marinara-engine/shared";
 import { cn, getAvatarCropStyle } from "../../lib/utils";
 import { renderInlineWithCustomEmojis } from "../../lib/custom-emoji-render";
+import { renderWithStickerBlocks } from "../../lib/sticker-render";
+import { useCustomEmojis } from "../../hooks/use-custom-emojis";
+import { useCustomStickers } from "../../hooks/use-custom-stickers";
 import { useCharacterGroups, useCharacters, usePersonas } from "../../hooks/use-characters";
 import { useConnections } from "../../hooks/use-connections";
 import { useNoodleCustomEmojiMap } from "../../hooks/use-noodle-custom-emojis";
@@ -525,15 +528,32 @@ function NoodleTextContent({
   className?: string;
 }) {
   const { t: localizeUi } = useUiTranslation();
+  // The composer's sticker and emoji pickers insert tokens; show them as the pictures they stand
+  // for (the shared pool; a token nothing matches stays as text).
+  const { data: customEmojis } = useCustomEmojis();
+  const { data: customStickers } = useCustomStickers();
+  const emojiMap = useMemo(() => new Map((customEmojis ?? []).map((emoji) => [emoji.name, emoji.url])), [customEmojis]);
+  const stickerMap = useMemo(
+    () => new Map((customStickers ?? []).map((sticker) => [sticker.name, sticker.url])),
+    [customStickers],
+  );
+  const renderText = (text: string, key: string): React.ReactNode =>
+    renderWithStickerBlocks(text, stickerMap, (segment, segmentKey) => (
+      <Fragment key={`${key}-${segmentKey}`}>
+        {renderInlineWithCustomEmojis(segment, `${key}-${segmentKey}`, emojiMap, (plain, plainKey) => [
+          <Fragment key={plainKey}>{plain}</Fragment>,
+        ])}
+      </Fragment>
+    ));
   const mentions = findNoodleTextMentions(content);
   if (mentions.length === 0) {
-    return <p className={cn("whitespace-pre-wrap text-sm", className)}>{content}</p>;
+    return <p className={cn("whitespace-pre-wrap text-sm", className)}>{renderText(content, "text")}</p>;
   }
 
   const parts: React.ReactNode[] = [];
   let cursor = 0;
   for (const mention of mentions) {
-    if (mention.start > cursor) parts.push(content.slice(cursor, mention.start));
+    if (mention.start > cursor) parts.push(renderText(content.slice(cursor, mention.start), `text-${cursor}`));
     const label = content.slice(mention.start, mention.end);
     const account = accountByHandle.get(mention.handle);
     parts.push(
@@ -553,7 +573,7 @@ function NoodleTextContent({
     );
     cursor = mention.end;
   }
-  if (cursor < content.length) parts.push(content.slice(cursor));
+  if (cursor < content.length) parts.push(renderText(content.slice(cursor), `text-${cursor}`));
   return <p className={cn("whitespace-pre-wrap text-sm", className)}>{parts}</p>;
 }
 
@@ -953,7 +973,9 @@ export function NoodleView() {
     try {
       const res = await createWorldUserDm.mutateAsync(characterId);
       if (res?.chatId) {
-        useUIStore.getState().closeNoodle();
+        // Straight to the chat: closing Noodle alone goes back to whatever was open before it
+        // (the Character Library, say), which would then sit over the new chat.
+        useUIStore.getState().closeAllDetails();
         useChatStore.getState().setActiveChatId(res.chatId);
       }
     } catch {
@@ -1224,8 +1246,13 @@ export function NoodleView() {
     if (!noodlePromptEditorOpen) setNoodlePromptDraft(noodlePromptText);
   }, [noodlePromptEditorOpen, noodlePromptText]);
 
+  // The timeline is read again every half minute and hands over a new object for the same
+  // account. An open editor keeps what is being typed; it is filled again when it closes.
+  const syncedProfileAccountId = useRef<string | null>(null);
   useEffect(() => {
     if (!viewedProfileAccount) return;
+    if (profileEditing && syncedProfileAccountId.current === viewedProfileAccount.id) return;
+    syncedProfileAccountId.current = viewedProfileAccount.id;
     setProfileHandle(viewedProfileAccount.handle);
     setProfileName(viewedProfileAccount.displayName);
     setProfileBio(viewedProfileAccount.bio);
@@ -1233,7 +1260,7 @@ export function NoodleView() {
     setProfileBannerUrl(readAccountSetting(viewedProfileAccount, "bannerUrl"));
     setProfileLocation(readAccountSetting(viewedProfileAccount, "location"));
     setProfileEditing(false);
-  }, [viewedProfileAccount]);
+  }, [viewedProfileAccount, profileEditing]);
 
   useEffect(() => {
     setInviteCharacterLimit(NOODLE_INVITE_PAGE_SIZE);
@@ -1342,7 +1369,9 @@ export function NoodleView() {
         id: viewedProfileAccount.id,
         handle: normalizedHandle,
         displayName: profileName.trim(),
-        bio: profileBio,
+        // A bio copied from a long persona description is over the limit as it stands: sent only
+        // when it was edited, so changing a name does not fail on it.
+        ...(profileBio !== viewedProfileAccount.bio ? { bio: profileBio } : {}),
         ...(nextAvatarUrl !== viewedProfileAccount.avatarUrl ? { avatarUrl: nextAvatarUrl } : {}),
         profile: {
           bannerUrl: profileBannerUrl.trim(),
@@ -4896,6 +4925,18 @@ export function NoodleView() {
                   <Home size={22} className="!text-[var(--noodle-blue)]" />
                   {localizeUi("ui.noodle.noodleshell.home")}
                 </button>
+                {/* Below the width where the right rail (with its search box) appears, this is the way to search. */}
+                <button
+                  type="button"
+                  onClick={openSearch}
+                  className={cn(
+                    "flex min-h-11 w-full items-center gap-4 rounded-full px-3 text-left text-[0.95rem] font-semibold hover:bg-[var(--accent)] xl:hidden",
+                    activeNoodleView === "search" && "bg-[var(--noodle-blue)]/10",
+                  )}
+                >
+                  <Search size={22} className="!text-[var(--noodle-blue)]" />
+                  {localizeUi("ui.noodle.noodleview.searchNoodle")}
+                </button>
                 <button
                   type="button"
                   onClick={openNotifications}
@@ -5529,6 +5570,7 @@ export function NoodleView() {
                           <textarea
                             value={profileBio}
                             onChange={(event) => setProfileBio(event.target.value)}
+                            maxLength={500}
                             className={cn(fieldClass, "h-24 resize-none py-2")}
                           />
                         </label>
@@ -5957,7 +5999,12 @@ export function NoodleView() {
         open={imagePromptReviewItems.length > 0}
         items={imagePromptReviewItems}
         isSubmitting={confirmNoodleImagePrompts.isPending}
-        onCancel={() => setImagePromptReviewItems([])}
+        onCancel={() => {
+          // The posts were saved with their draft prompts. Without a picture coming, a draft left
+          // on a post shows as a raw "Image prompt" box that nothing can draw or remove.
+          for (const item of imagePromptReviewItems) updatePost.mutate({ id: item.id, imagePrompt: null });
+          setImagePromptReviewItems([]);
+        }}
         onConfirm={confirmReviewedNoodleImagePrompts}
       />
     </div>
