@@ -15,6 +15,7 @@ import {
   buildReagentPromptBlock,
   createReagentExecutor,
   mannerKindFor,
+  reagentToolDefinitions,
 } from "../../../packages/server/src/services/reagent/reagent-tools.js";
 import {
   drawConsidered,
@@ -285,6 +286,29 @@ assert.match(
   }),
   /- Whoever answers: first turn: /,
 );
+
+// ── one switch turns the whole of it off ──
+const withoutVariety = {
+  ...DEFAULT_REAGENT_SETTINGS,
+  enabled: true,
+  tools: { ...DEFAULT_REAGENT_SETTINGS.tools, variety: false },
+};
+const toolNames = (settings: typeof withoutVariety) =>
+  reagentToolDefinitions(settings).map((tool) => tool.function.name);
+assert.ok(toolNames({ ...DEFAULT_REAGENT_SETTINGS, enabled: true }).includes("consider"));
+assert.ok(!toolNames(withoutVariety).includes("consider"));
+const plain = buildReagentPromptBlock({
+  settings: withoutVariety,
+  workspaceDir: "w",
+  memory: "",
+  toolNames: [],
+  speakers: ["Mira"],
+  roll: () => 0,
+  recentReplies: ["a lot", "much", "odd", "new"].map((word) => `"That's... ${word}... yeah."`),
+  earlierVersions: ["She laughed it off."],
+});
+for (const heading of ["### Drawn for this reply", "### Worn out", "### Versions of this reply", "Spread, not path"])
+  assert.ok(!plain.includes(heading), `${heading} is left out with Variety off`);
 
 function reagentBlock(extra: { recentReplies: string[]; earlierVersions: string[] }) {
   return buildReagentPromptBlock({

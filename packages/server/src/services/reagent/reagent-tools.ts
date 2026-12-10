@@ -338,29 +338,6 @@ const SIMULATION_TOOLS: LLMToolDefinition[] = [
     ["options"],
   ),
   def(
-    "consider",
-    "State what could come next as a spread, instead of walking to the likeliest thing. Give four to six continuations of this moment that differ in kind (another intention, another subject, another outcome, another sort of person), each with your honest probability. Wording is not a difference. Include what they would do on an off day, what they would do if the thing on their mind were something other than this conversation, and at least one you rate unlikely and still true to them; leave out whatever contradicts what is established. One is drawn, with the unlikely ones given a fair chance, and that is what happens: write from it without steering back to your favourite.",
-    {
-      moment: { type: "string", description: "What is being decided: who it is and the point they are at." },
-      options: {
-        type: "array",
-        description: "Four to six continuations, different in kind.",
-        items: {
-          type: "object",
-          properties: {
-            what: {
-              type: "string",
-              description: "What happens, in a clause. An action or a turn, never a finished line.",
-            },
-            probability: { type: "number", description: "Your estimate, 0-1." },
-          },
-          required: ["what", "probability"],
-        },
-      },
-    },
-    ["moment", "options"],
-  ),
-  def(
     "add_thread",
     "Open a loose thread: something that will come due later whether or not anyone is paying attention (a shift that ends, a bill, a promise, an unanswered message, someone on their way). Open threads are shown to you every reply until resolved.",
     {
@@ -591,6 +568,32 @@ const SPEECH_TOOLS: LLMToolDefinition[] = [
   ),
 ];
 
+const VARIETY_TOOLS: LLMToolDefinition[] = [
+  def(
+    "consider",
+    "State what could come next as a spread, instead of walking to the likeliest thing. Give four to six continuations of this moment that differ in kind (another intention, another subject, another outcome, another sort of person), each with your honest probability. Wording is not a difference. Include what they would do on an off day, what they would do if the thing on their mind were something other than this conversation, and at least one you rate unlikely and still true to them; leave out whatever contradicts what is established. One is drawn, with the unlikely ones given a fair chance, and that is what happens: write from it without steering back to your favourite.",
+    {
+      moment: { type: "string", description: "What is being decided: who it is and the point they are at." },
+      options: {
+        type: "array",
+        description: "Four to six continuations, different in kind.",
+        items: {
+          type: "object",
+          properties: {
+            what: {
+              type: "string",
+              description: "What happens, in a clause. An action or a turn, never a finished line.",
+            },
+            probability: { type: "number", description: "Your estimate, 0-1." },
+          },
+          required: ["what", "probability"],
+        },
+      },
+    },
+    ["moment", "options"],
+  ),
+];
+
 const AMBIENT_TOOLS: LLMToolDefinition[] = [
   def(
     "scene_pressure",
@@ -742,6 +745,7 @@ const FAMILY_TOOLS: Record<ReagentToolFamily, LLMToolDefinition[]> = {
   affect: AFFECT_TOOLS,
   speech: SPEECH_TOOLS,
   ambient: AMBIENT_TOOLS,
+  variety: VARIETY_TOOLS,
   ask: ASK_TOOLS,
   lorebook: LOREBOOK_TOOLS,
   web: WEB_TOOLS,
@@ -1210,6 +1214,8 @@ export function buildReagentPromptBlock(input: {
     lines.push(
       "Simulation stance: this is a lived-in world, not a story being told. Things happen because of causes, schedules, needs and chance, never because they would be dramatic or tidy. Keep time moving with set_scene. Let resolve_chance decide uncertain outcomes and accept what it says, including dull failures. People off-screen keep living (set_whereabouts) and may turn up, call or be busy. Open loose threads for anything that will come due and let them come due; promises, bills and unanswered messages do not evaporate. Most moments are ordinary and end without a point; do not resolve tension conveniently or tie things up. A reply stops mid-activity with wants unresolved unless a thread actually came due; it does not end on a beat change, a realisation or a line that sums things up.",
     );
+  }
+  if (input.settings.tools.variety) {
     lines.push(
       "Spread, not path: the first thing that occurs to you for what comes next is the likeliest thing, and the likeliest thing every time is why replies come out alike. You are predicting people, and an honest prediction is a spread. At each point where this reply could go more than one way (what someone does with what was just said, what they are after in this minute, how a small thing turns out, what a newcomer is like), consider() four to six continuations that differ in kind, with honest odds, and write from the one drawn. Once or twice a reply, small moments included; when the draw is not your favourite, that is it working.",
     );
@@ -1248,7 +1254,8 @@ export function buildReagentPromptBlock(input: {
     );
     lines.push(people.length ? people.join("\n") : "(nobody has a ledger yet)");
   }
-  if (input.roll) {
+  const variety = input.settings.tools.variety;
+  if (variety && input.roll) {
     const roll = input.roll;
     const sim = input.simulation ?? parseReagentSimulation("");
     lines.push("");
@@ -1275,7 +1282,7 @@ export function buildReagentPromptBlock(input: {
       );
     }
   }
-  const worn = findWornPatterns(input.recentReplies ?? []);
+  const worn = variety ? findWornPatterns(input.recentReplies ?? []) : [];
   if (worn.length) {
     lines.push("");
     lines.push("### Worn out (counted from your latest replies)");
@@ -1284,7 +1291,7 @@ export function buildReagentPromptBlock(input: {
     );
     lines.push(worn.map((line) => `- ${line}`).join("\n"));
   }
-  const versions = (input.earlierVersions ?? []).map((version) => version.trim()).filter(Boolean);
+  const versions = (variety ? (input.earlierVersions ?? []) : []).map((version) => version.trim()).filter(Boolean);
   if (versions.length) {
     lines.push("");
     lines.push("### Versions of this reply that already exist");
