@@ -10093,6 +10093,25 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
                 trackerCharacters: reagentTracker,
                 scene: reagentScene,
                 questions: readReagentQuestions(chatMeta),
+                speakers: charInfo
+                  .filter(
+                    (character) =>
+                      !speaksOnlyTargetCharacter || character.id === (targetCharId ?? input.forCharacterId),
+                  )
+                  .map((character) => character.name),
+                // ponytail: roleplay only. A drawn silence has narration to carry it there; a text chat
+                // would send an empty message. Give Conversation its own shapes if it needs the slant.
+                ...(chatMode === "roleplay" ? { roll: (max: number) => randomInt(0, Math.max(1, max)) } : {}),
+                // The replies as the model is about to read them: those are what it copies from.
+                recentReplies: preparedMessagesForGen
+                  .filter((message) => message.role === "assistant" && typeof message.content === "string")
+                  .slice(-8)
+                  .map((message) => message.content),
+                earlierVersions: input.regenerateMessageId
+                  ? (await chats.getSwipes(input.regenerateMessageId))
+                      .map((swipe) => (typeof swipe.content === "string" ? swipe.content : ""))
+                      .filter((content) => content.trim())
+                  : [],
               });
               const firstTurnIdx = preparedMessagesForGen.findIndex((m) => m.role === "user" || m.role === "assistant");
               preparedMessagesForGen.splice(firstTurnIdx >= 0 ? firstTurnIdx : preparedMessagesForGen.length, 0, {

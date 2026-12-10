@@ -155,10 +155,27 @@ export interface ReagentMood {
   /** What the emotion pushes them to do. */
   tendency: string;
   cause?: string;
+  /** How much of it reached the surface when it landed: drawn, never chosen. */
+  shows?: ReagentShowLevel;
   /** Scene tick (set_scene calls) when set. */
   atTick: number;
   atTime?: string;
 }
+
+/** How much of a feeling reaches the surface. Most feelings of ordinary strength reach none of it. */
+export const REAGENT_SHOW_LEVELS = ["nothing", "leaks", "shows", "takes over"] as const;
+export type ReagentShowLevel = (typeof REAGENT_SHOW_LEVELS)[number];
+
+/** The kinds of feeling a person has their own way of carrying. */
+export const REAGENT_MANNER_KINDS = ["uneasy", "cross", "low", "glad"] as const;
+export type ReagentMannerKind = (typeof REAGENT_MANNER_KINDS)[number];
+
+/**
+ * A person's own way of carrying each kind of feeling, and a habit of speech. Drawn for them the
+ * first time it is needed, the way temperament is, so two people with the same feeling do not
+ * behave alike; the writer or the user may correct a line.
+ */
+export type ReagentManner = Partial<Record<ReagentMannerKind | "talk", string>>;
 
 /** How a person talks: a budget the writer follows, not a style to perform. */
 export interface ReagentVoice {
@@ -166,7 +183,7 @@ export interface ReagentVoice {
   sentences?: string;
   fillers?: string;
   avoids?: string;
-  /** 0-1: how often they hesitate, restart or trail off. */
+  /** 0-1: share of lines that come out rough. The form of the roughness is drawn per line. */
   disfluency?: number;
   quirks?: string;
 }
@@ -191,6 +208,7 @@ export interface ReagentSimulationState {
   moods: Record<string, ReagentMood>;
   voices: Record<string, ReagentVoice>;
   subtext: Record<string, ReagentSubtext>;
+  manners: Record<string, ReagentManner>;
 }
 
 export const EMPTY_REAGENT_SIMULATION: ReagentSimulationState = {
@@ -204,6 +222,7 @@ export const EMPTY_REAGENT_SIMULATION: ReagentSimulationState = {
   moods: {},
   voices: {},
   subtext: {},
+  manners: {},
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -223,6 +242,7 @@ export function parseReagentSimulation(raw: string | null | undefined): ReagentS
     moods: {},
     voices: {},
     subtext: {},
+    manners: {},
   });
   if (!raw?.trim()) return empty();
   let parsed: unknown;
@@ -303,7 +323,19 @@ export function parseReagentSimulation(raw: string | null | undefined): ReagentS
     (entry): entry is ReagentSubtext =>
       isRecord(entry) && typeof entry.means === "string" && typeof entry.says === "string",
   );
-  return { tick, threads, resolved, offscreen, beliefs, objectives, status, moods, voices, subtext };
+  const manners: Record<string, ReagentManner> = {};
+  if (isRecord(parsed.manners)) {
+    for (const [name, entry] of Object.entries(parsed.manners)) {
+      if (!name.trim() || !isRecord(entry)) continue;
+      const manner: ReagentManner = {};
+      for (const kind of [...REAGENT_MANNER_KINDS, "talk"] as const) {
+        const value = entry[kind];
+        if (typeof value === "string" && value.trim()) manner[kind] = value.trim();
+      }
+      if (Object.keys(manner).length) manners[name] = manner;
+    }
+  }
+  return { tick, threads, resolved, offscreen, beliefs, objectives, status, moods, voices, subtext, manners };
 }
 
 /** Half the intensity goes every two scene ticks; under 10 the feeling has settled into mood. */

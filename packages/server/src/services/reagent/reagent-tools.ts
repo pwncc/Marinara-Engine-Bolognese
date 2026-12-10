@@ -11,6 +11,7 @@ import { readFile, stat, writeFile, mkdir, rm } from "node:fs/promises";
 import { dirname, basename, join, resolve } from "node:path";
 import {
   REAGENT_CHARACTER_NOTES_DIR,
+  REAGENT_MANNER_KINDS,
   REAGENT_MEMORY_FILE,
   REAGENT_QUESTION_HISTORY,
   REAGENT_QUESTIONS_METADATA_KEY,
@@ -20,6 +21,7 @@ import {
   DEFAULT_STATUS_LIMBS,
   buildPresentCharacterUpdate,
   decayedReagentMood,
+  isOverusedName,
   parseReagentSimulation,
   readReagentQuestions,
   type PresentCharacter,
@@ -28,6 +30,8 @@ import {
   type LLMToolDefinition,
   type ReagentActivityEntry,
   type ReagentBelief,
+  type ReagentManner,
+  type ReagentMannerKind,
   type ReagentMood,
   type ReagentQuestionRecord,
   type ReagentSettings,
@@ -45,6 +49,19 @@ import { stripHtml, decodeHtmlEntities } from "../professor-mari/fandom-mediawik
 import type { LorebookSearchFn, ToolExecutionResult } from "../tools/tool-executor.js";
 import { createApproval, createQuestion } from "./reagent-approvals.js";
 import { judgeCommand, runShellCommand } from "./reagent-shell.js";
+import {
+  SHOW_LEVEL_NOTES,
+  drawConsidered,
+  drawFriction,
+  drawManner,
+  drawReplySlant,
+  drawRoughness,
+  drawShowLevel,
+  findWornPatterns,
+  sameInKind,
+  type ConsideredOption,
+  type Roll,
+} from "./reagent-variety.js";
 import {
   REAGENT_MAX_IMAGE_BYTES,
   REAGENT_MAX_TEXT_FILE_BYTES,
@@ -247,7 +264,7 @@ const ROSTER_TOOLS: LLMToolDefinition[] = [
   ),
   def(
     "add_character",
-    "Add a person to the tracker: an NPC, a passer-by who matters, anyone not already listed. They get the standard meters and a card in the tracker. Use set_character_status for later changes.",
+    "Add a person to the tracker: an NPC, a passer-by who matters, anyone not already listed. They get the standard meters, a card in the tracker and a temperament of their own, drawn for them and returned to you: write them from it, not from the kind of person the scene seems to call for. Someone you are inventing gets a name from the place and time they live in. Use set_character_status for later changes.",
     {
       name: { type: "string" },
       emoji: { type: "string", description: "One emoji that fits them." },
@@ -319,6 +336,29 @@ const SIMULATION_TOOLS: LLMToolDefinition[] = [
     "Pick one option at random when several things could plausibly happen and none should be chosen for drama.",
     { options: { type: "array", items: { type: "string" }, description: "Two or more options." } },
     ["options"],
+  ),
+  def(
+    "consider",
+    "State what could come next as a spread, instead of walking to the likeliest thing. Give four to six continuations of this moment that differ in kind (another intention, another subject, another outcome, another sort of person), each with your honest probability. Wording is not a difference. Include what they would do on an off day, what they would do if the thing on their mind were something other than this conversation, and at least one you rate unlikely and still true to them; leave out whatever contradicts what is established. One is drawn, with the unlikely ones given a fair chance, and that is what happens: write from it without steering back to your favourite.",
+    {
+      moment: { type: "string", description: "What is being decided: who it is and the point they are at." },
+      options: {
+        type: "array",
+        description: "Four to six continuations, different in kind.",
+        items: {
+          type: "object",
+          properties: {
+            what: {
+              type: "string",
+              description: "What happens, in a clause. An action or a turn, never a finished line.",
+            },
+            probability: { type: "number", description: "Your estimate, 0-1." },
+          },
+          required: ["what", "probability"],
+        },
+      },
+    },
+    ["moment", "options"],
   ),
   def(
     "add_thread",
@@ -471,7 +511,7 @@ export type AppraisalStake = (typeof APPRAISAL_STAKES)[number];
 const AFFECT_TOOLS: LLMToolDefinition[] = [
   def(
     "appraise",
-    "Let an event decide a person's emotion instead of choosing one. Give what the event touches in them, how it bears on that, who caused it and whether on purpose, whether they saw it coming and how much they can do about it; the tool returns the emotion, its strength and what it pushes them to do, and sets their mood. The emotion then fades with the scene clock. Answer each field for this event as it is; the same answers every time give the same emotion every time.",
+    "Let an event decide a person's emotion instead of choosing one. Give what the event touches in them, how it bears on that, who caused it and whether on purpose, whether they saw it coming and how much they can do about it; the tool returns the emotion, its strength, how much of it reaches the surface this time (drawn; often none) and this person's own way of carrying it, and sets their mood. The emotion then fades with the scene clock. Answer each field for this event as it is; the same answers every time give the same emotion every time.",
     {
       character: { type: "string" },
       event: { type: "string", description: "What just happened, concretely." },
@@ -500,26 +540,46 @@ const AFFECT_TOOLS: LLMToolDefinition[] = [
   def("mood_check", "A person's current emotion as it has faded by now, or everyone's when no character is given.", {
     character: { type: "string" },
   }),
+  def(
+    "set_manner",
+    "Correct a person's own way of carrying a kind of feeling. Each person's ways were drawn for them the first time they were needed; change a line only where their card, their dossier or the user plainly says they are otherwise. Describe behaviour, never a line of speech. Without any field, returns their ways as they stand.",
+    {
+      character: { type: "string" },
+      uneasy: { type: "string", description: "How they carry shame, fear, worry, embarrassment." },
+      cross: { type: "string", description: "How they carry anger, annoyance, resentment." },
+      low: { type: "string", description: "How they carry sadness, hurt, disappointment." },
+      glad: { type: "string", description: "How they carry affection, joy, relief, pride." },
+      talk: { type: "string", description: "A habit of speech that is theirs." },
+    },
+    ["character"],
+  ),
 ];
 
 const SPEECH_TOOLS: LLMToolDefinition[] = [
   def(
     "set_voice",
-    "Record how a person talks, as a budget you follow: register, sentence length, fillers, what they never say out loud, how often they hesitate or trail off. Only include fields that changed.",
+    "Record how a person talks, as a budget you follow: register, sentence length, what they never say out loud, how often a line comes out rough. Only include fields that changed.",
     {
       character: { type: "string" },
       register: { type: "string", description: "e.g. flat, clipped, formal, warm, sarcastic." },
-      sentences: { type: "string", description: "e.g. short, run-on, trails off." },
-      fillers: { type: "string", description: "The actual words: uh, like, I mean, right." },
+      sentences: { type: "string", description: "Their length and build." },
+      fillers: {
+        type: "string",
+        description:
+          "Stock words that are theirs and nobody else's in this chat, if they have any. Leave it out rather than reach for the common ones.",
+      },
       avoids: { type: "string", description: "What they will not say out loud." },
-      disfluency: { type: "number", description: "0-1: share of lines with a hesitation, restart or trailing off." },
+      disfluency: {
+        type: "number",
+        description: "0-1: share of lines that come out rough. turn_shape draws the form each time; it is never dots.",
+      },
       quirks: { type: "string" },
     },
     ["character"],
   ),
   def(
     "turn_shape",
-    "Before a line, draw the shape of this person's next turn: answer, minimal, counter-question, deflect, silence, backchannel, interrupt, change subject, or pursue their tactic. Weighted by their mood, their status toward the listener and whether they have a plan. Take the shape as drawn; people often do not answer.",
+    "Before a line, draw the shape of this person's next turn: answer, minimal, counter-question, deflect, silence, backchannel, interrupt, change subject, or pursue their tactic. Weighted by their mood, their status toward the listener and whether they have a plan. When their voice has a share of rough lines, it also draws whether this one is rough and in what form. Take the shape as drawn; people often do not answer.",
     { character: { type: "string" }, addressing: { type: "string", description: "Who they are talking to." } },
     ["character"],
   ),
@@ -721,14 +781,24 @@ export interface AppraisalInput {
 /** How a feeling bends the shape of a person's next line (drawTurnShape). */
 type TurnPull = "hot" | "guarded" | "low" | "warm" | "curious";
 
-/** Every emotion the rules return: what it pushes a person to do, and its pull on their next line. */
-const EMOTIONS: Record<string, { tendency: string; pull?: TurnPull }> = {
+const PULL_MANNER: Partial<Record<TurnPull, ReagentMannerKind>> = {
+  hot: "cross",
+  guarded: "uneasy",
+  low: "low",
+  warm: "glad",
+};
+
+/**
+ * Every emotion the rules return: what it pushes a person to do when they have no way of their own
+ * yet, its pull on their next line, and which of their own ways carries it when the pull does not say.
+ */
+const EMOTIONS: Record<string, { tendency: string; pull?: TurnPull; manner?: ReagentMannerKind }> = {
   anger: { tendency: "confront, or withhold and go cold", pull: "hot" },
   annoyance: { tendency: "sigh, get short, let it show", pull: "hot" },
   frustration: { tendency: "push harder, snap at the nearest person", pull: "hot" },
-  resentment: { tendency: "comply on the surface, keep score" },
-  disgust: { tendency: "recoil, cut it short, keep a distance" },
-  guilt: { tendency: "repair, over-explain, offer things" },
+  resentment: { tendency: "comply on the surface, keep score", manner: "cross" },
+  disgust: { tendency: "recoil, cut it short, keep a distance", manner: "cross" },
+  guilt: { tendency: "repair, over-explain, offer things", manner: "uneasy" },
   shame: { tendency: "hide, deflect, get small", pull: "guarded" },
   humiliation: { tendency: "burn, leave, replay it later", pull: "guarded" },
   embarrassment: { tendency: "laugh it off, change the subject, avoid their eyes", pull: "guarded" },
@@ -754,7 +824,7 @@ const EMOTIONS: Record<string, { tendency: string; pull?: TurnPull }> = {
   contentment: { tendency: "settle in, stop checking the time", pull: "warm" },
   eagerness: { tendency: "hurry, prepare, get ahead of it", pull: "warm" },
   hope: { tendency: "lean in, plan aloud, look for signs", pull: "warm" },
-  pride: { tendency: "take up room, say more than needed" },
+  pride: { tendency: "take up room, say more than needed", manner: "glad" },
   surprise: { tendency: "stall, ask again, re-read the room", pull: "curious" },
   interest: { tendency: "approach, ask, watch", pull: "curious" },
   indifference: { tendency: "carry on with what they were doing" },
@@ -862,6 +932,12 @@ export function appraiseEvent(input: AppraisalInput): {
   return { emotion, intensity, valence, tendency };
 }
 
+/** Which of a person's own ways carries this emotion; none for the ones that are only attention. */
+export function mannerKindFor(emotion: string): ReagentMannerKind | undefined {
+  const entry = EMOTIONS[emotion];
+  return entry?.manner ?? (entry?.pull ? PULL_MANNER[entry.pull] : undefined);
+}
+
 /** The words a mood shows as while it has not yet settled: fresh, fading, and a trace. */
 function liveMoodWords(emotion: string): string[] {
   return [emotion, `${emotion}, fading`, `trace of ${emotion}`];
@@ -927,11 +1003,20 @@ const TURN_SHAPE_NOTES: Record<(typeof TURN_SHAPES)[number], string> = {
   "counter-question": "They answer with a question of their own.",
   deflect: "They respond to something else in what was said, or to the room.",
   silence: "They do not answer. Something physical instead, or nothing.",
-  backchannel: "An acknowledgement only: mm, yeah, right. The floor stays with the other person.",
+  backchannel: "An acknowledgement only, in whatever form is theirs. The floor stays with the other person.",
   interrupt: "They start before the other person finishes.",
   "change subject": "They move to what they wanted to talk about.",
   "pursue tactic": "This line is their current tactic in action, whatever was asked.",
 };
+
+/** What of a live feeling is on the surface: the drawn level, and the person's own way when it shows. */
+function moodSurface(mood: ReagentMood): string {
+  if (mood.shows === "nothing") return "kept in, nothing of it shows";
+  if (mood.shows === "leaks") return "kept in but for one small leak";
+  if (mood.shows === "takes over") return `has taken over; their way: ${mood.tendency}`;
+  if (mood.shows === "shows") return `shows; their way: ${mood.tendency}`;
+  return `pulls to ${mood.tendency}`;
+}
 
 function voiceSummary(voice: ReagentVoice): string {
   const parts = [
@@ -939,7 +1024,9 @@ function voiceSummary(voice: ReagentVoice): string {
     voice.sentences,
     voice.fillers ? `fillers: ${voice.fillers}` : "",
     voice.avoids ? `never says: ${voice.avoids}` : "",
-    typeof voice.disfluency === "number" ? `hesitates ${Math.round(voice.disfluency * 100)}% of lines` : "",
+    typeof voice.disfluency === "number"
+      ? `${Math.round(voice.disfluency * 100)}% of lines come out rough (turn_shape draws how)`
+      : "",
     voice.quirks,
   ].filter((part): part is string => !!part && part.trim().length > 0);
   return parts.join(", ");
@@ -1009,7 +1096,7 @@ export function buildPeoplePressures(input: {
     if (moodKey) {
       const mood = decayedReagentMood(sim.moods[moodKey]!, sim.tick);
       parts.push(
-        `${moodWord(mood)}${mood.intensity >= 25 && mood.cause ? ` (over: ${mood.cause})` : ""}${mood.intensity >= 25 ? `; pulls to ${mood.tendency}` : ""}`,
+        `${moodWord(mood)}${mood.intensity >= 25 && mood.cause ? ` (over: ${mood.cause})` : ""}${mood.intensity >= 25 ? `; ${moodSurface(mood)}` : ""}`,
       );
     } else if (row?.mood) parts.push(row.mood);
     if (row) {
@@ -1023,6 +1110,8 @@ export function buildPeoplePressures(input: {
       const summary = voiceSummary(sim.voices[voiceKey]!);
       if (summary) parts.push(`voice: ${summary}`);
     }
+    const mannerKey = input.settings.tools.speech ? findKey(sim.manners, name) : undefined;
+    if (mannerKey && sim.manners[mannerKey]!.talk) parts.push(`talks: ${sim.manners[mannerKey]!.talk}`);
     const subtextKey = input.settings.tools.speech ? findKey(sim.subtext, name) : undefined;
     if (subtextKey)
       parts.push(`last meant "${sim.subtext[subtextKey]!.means}" but said "${sim.subtext[subtextKey]!.says}"`);
@@ -1055,6 +1144,13 @@ export function buildReagentPromptBlock(input: {
   scene?: ReagentScene;
   /** Questions already asked in this chat, newest last. */
   questions?: ReagentQuestionRecord[];
+  /** The writer's own latest replies as the model will see them, oldest first. */
+  recentReplies?: string[];
+  /** A regenerate: the versions of this reply that already exist, oldest first. */
+  earlierVersions?: string[];
+  /** Who answers in this reply. With `roll`, each gets a slant drawn for the reply. */
+  speakers?: string[];
+  roll?: Roll;
 }): string {
   const lines: string[] = [];
   lines.push("## Your tools (REagent)");
@@ -1091,12 +1187,12 @@ export function buildReagentPromptBlock(input: {
   }
   if (input.settings.tools.affect) {
     lines.push(
-      "Feelings: when something happens to a person, appraise() it and take the emotion the tool returns, including a dull or disproportionate one. Feelings fade with the scene clock and leave a mood; mood_check() reads them. Do not choose an emotion because the moment calls for it.",
+      "Feelings: when something lands on a person, appraise() it and take what the tool returns, including a dull or disproportionate feeling. It returns three things: the feeling, how much of it reaches the surface this time (drawn; often none of it does), and this person's own way of carrying that kind of feeling, which was drawn for them the first time it was needed and is nobody else's. A feeling is one pressure among several. The person still has their errand, their want and their manners, and mostly gets on with those; a feeling that does not show is not written at all. Do not choose an emotion because the moment calls for it, and do not act one out because the tool named it. set_manner() corrects a way only where the card, the dossier or the user plainly says otherwise. Feelings fade with the scene clock and leave a mood; mood_check() reads them.",
     );
   }
   if (input.settings.tools.speech) {
     lines.push(
-      "Speech: before a line that matters, turn_shape() draws whether the person answers, deflects, stays silent or interrupts; take the draw. set_voice() is a budget per person; hold to it. mean_vs_say() when what they mean and what they say differ; only the said part is written.",
+      "Speech: before a line that matters, turn_shape() draws whether the person answers, deflects, stays silent or interrupts, and whether the line comes out rough and how; take the draw. set_voice() is a budget per person; hold to it. Hesitation is never dots, a trailing-off or a stammered letter: it is in the order and the grammar of the words, in the form turn_shape draws, or it is not on the page. Two people here never share a way of talking; when two of them start to sound alike, one of them has drifted. mean_vs_say() when what they mean and what they say differ; only the said part is written.",
     );
   }
   if (input.settings.tools.ambient) {
@@ -1113,6 +1209,9 @@ export function buildReagentPromptBlock(input: {
   if (input.settings.tools.simulation) {
     lines.push(
       "Simulation stance: this is a lived-in world, not a story being told. Things happen because of causes, schedules, needs and chance, never because they would be dramatic or tidy. Keep time moving with set_scene. Let resolve_chance decide uncertain outcomes and accept what it says, including dull failures. People off-screen keep living (set_whereabouts) and may turn up, call or be busy. Open loose threads for anything that will come due and let them come due; promises, bills and unanswered messages do not evaporate. Most moments are ordinary and end without a point; do not resolve tension conveniently or tie things up. A reply stops mid-activity with wants unresolved unless a thread actually came due; it does not end on a beat change, a realisation or a line that sums things up.",
+    );
+    lines.push(
+      "Spread, not path: the first thing that occurs to you for what comes next is the likeliest thing, and the likeliest thing every time is why replies come out alike. You are predicting people, and an honest prediction is a spread. At each point where this reply could go more than one way (what someone does with what was just said, what they are after in this minute, how a small thing turns out, what a newcomer is like), consider() four to six continuations that differ in kind, with honest odds, and write from the one drawn. Once or twice a reply, small moments included; when the draw is not your favourite, that is it working.",
     );
   }
   if (input.settings.tools.ask) {
@@ -1148,6 +1247,52 @@ export function buildReagentPromptBlock(input: {
       'Before the reply leaves you, read it once as a record, not as a draft, and cut: any stated feeling, need, want or status with its cause ("she felt a wave of relief", "hunger gnawed"); anyone reacting to a thing not in their ledger; everyone answering everything they were asked; the narrator explaining a motive, a lesson, a realisation or what a silence meant; an ending that sums up, resolves, lands a point or closes on a beat change; speech too finished for the person. What is left is the reply.',
     );
     lines.push(people.length ? people.join("\n") : "(nobody has a ledger yet)");
+  }
+  if (input.roll) {
+    const roll = input.roll;
+    const sim = input.simulation ?? parseReagentSimulation("");
+    lines.push("");
+    lines.push("### Drawn for this reply");
+    lines.push(
+      "Drawn by the server before you read the message; nobody chose these. They stand in for your first idea of how this reply goes, which is the likeliest one and so the same one every time. Write what is true to these people under this draw, and let it change what they do, not only how it is worded. Where a part of it truly cannot be squared with what is established, take the nearest thing that can; do not set it aside because another reply would be smoother. None of it is stated or explained in the reply. turn_shape() draws for anyone's later lines.",
+    );
+    for (const name of (input.speakers?.length ? input.speakers : ["Whoever answers"]).slice(0, 4)) {
+      const moodKey = findKey(sim.moods, name);
+      const statusKey = findKey(sim.status, name);
+      const objectiveKey = findKey(sim.objectives, name);
+      const shape = drawTurnShape(
+        {
+          mood: moodKey ? decayedReagentMood(sim.moods[moodKey]!, sim.tick) : null,
+          // Whoever they are talking to is not known yet; the standing they last took is the nearest guide.
+          status: statusKey ? (sim.status[statusKey]!.at(-1)?.level ?? null) : null,
+          hasTactic: !!(objectiveKey && sim.objectives[objectiveKey]!.tactic),
+        },
+        roll,
+      );
+      const slant = drawReplySlant(roll);
+      lines.push(
+        `- ${name}: first turn: ${shape}. ${TURN_SHAPE_NOTES[shape]} Attention ${slant.attention}. Says ${slant.says}.`,
+      );
+    }
+  }
+  const worn = findWornPatterns(input.recentReplies ?? []);
+  if (worn.length) {
+    lines.push("");
+    lines.push("### Worn out (counted from your latest replies)");
+    lines.push(
+      "A long chat teaches you your own habits, and each use makes the next more likely; none of that comes from the people. Everything counted here is used up: it does not appear in this reply, and neither does the same thing reworded or the same shape with other words in it. Names of people, places and things are not phrases and stay as they are.",
+    );
+    lines.push(worn.map((line) => `- ${line}`).join("\n"));
+  }
+  const versions = (input.earlierVersions ?? []).map((version) => version.trim()).filter(Boolean);
+  if (versions.length) {
+    lines.push("");
+    lines.push("### Versions of this reply that already exist");
+    lines.push(
+      "The user asked for another one. Another one is a different thing happening, not these retold: a different intention behind what is done, a different turn taken, a different length where that fits. What is established before this reply holds; what these versions decided does not.",
+    );
+    for (const [index, version] of versions.slice(-3).entries())
+      lines.push(`Version ${index + 1}: ${version.replace(/\s+/g, " ").slice(0, 700)}`);
   }
   if (input.settings.tools.simulation) {
     const simulation = input.simulation ?? parseReagentSimulation("");
@@ -1758,6 +1903,14 @@ export function createReagentExecutor(deps: ReagentExecutorDeps) {
     const existing = tracker.find((row) => sameName(row.name, name));
     if (existing) throw new Error(`${existing.name} is already tracked; use set_character_status.`);
     const card = deps.characters.find((entry) => sameName(entry.name, name));
+    // A stock name is only refused for someone made up just now; a person the chat already named keeps theirs.
+    if (!card && isOverusedName(name)) {
+      const spoken = (await loadTranscript()).some((entry) => entry.content.toLowerCase().includes(name.toLowerCase()));
+      if (!spoken)
+        throw new Error(
+          `"${name}" is a name models reach for by default. Give this person one that belongs to where and when they live, and add them under that.`,
+        );
+    }
     const character: ReagentCharacter = card ?? { id: `npc-${dossierSlug(name) || "x"}-${newId().slice(0, 6)}`, name };
     const update = withProfileFields(
       buildPresentCharacterUpdate(character.id, character.name, {
@@ -1780,8 +1933,23 @@ export function createReagentExecutor(deps: ReagentExecutorDeps) {
       stats: [],
       ...update,
     });
+    if (card) {
+      return {
+        result: ok(`${character.name} joins the tracker with this reply (matched the character card).`),
+        media: [],
+      };
+    }
+    const state = await loadSimulation();
+    const manner = mannerOf(state, character.name, { talk: true });
+    await saveSimulation(state);
     return {
-      result: ok(`${character.name} joins the tracker with this reply${card ? " (matched the character card)" : ""}.`),
+      result: ok(
+        JSON.stringify({
+          added: character.name,
+          temperament: manner,
+          note: "Drawn for them, not chosen: this is how they carry each kind of feeling and how they talk. Write them from it from their first line, even where it is not what the scene seemed to want; set_manner corrects a line only when something established says otherwise.",
+        }),
+      ),
       media: [],
     };
   }
@@ -1862,6 +2030,19 @@ ${clip(content)}`),
     deps.onFileVersion(REAGENT_SIMULATION_FILE, json);
   }
 
+  const roll = (max: number) => randomInt(0, Math.max(1, max));
+
+  /**
+   * A person's own ways, drawing whichever are still missing into `state` (the caller saves). A card
+   * says how its character talks, so a habit of speech is only drawn for people who have no card.
+   */
+  function mannerOf(state: ReagentSimulationState, name: string, options: { talk?: boolean } = {}): ReagentManner {
+    const key = findKey(state.manners, name) ?? name;
+    const manner = drawManner(roll, { existing: state.manners[key], talk: options.talk });
+    state.manners[key] = manner;
+    return manner;
+  }
+
   async function setSceneTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
     const patch: ReagentScenePatch = {};
     for (const key of REAGENT_SCENE_FIELDS) {
@@ -1928,6 +2109,37 @@ ${clip(content)}`),
     if (options.length < 2) throw new Error("Give at least two options.");
     const index = randomInt(0, options.length);
     return { result: ok(JSON.stringify({ picked: options[index], index, of: options.length })), media: [] };
+  }
+
+  async function considerTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
+    const options: ConsideredOption[] = (Array.isArray(args.options) ? args.options : [])
+      .map((entry) => {
+        const record: Record<string, unknown> =
+          entry && typeof entry === "object" ? (entry as Record<string, unknown>) : { what: entry };
+        return { what: str(record.what).trim().slice(0, 300), probability: num(record.probability, 0) };
+      })
+      .filter((option) => option.what)
+      .slice(0, 8);
+    if (options.length < 3) throw new Error("Give at least three continuations; four to six is the point.");
+    for (const [index, option] of options.entries()) {
+      const twin = options.slice(0, index).find((earlier) => sameInKind(earlier.what, option.what));
+      if (twin)
+        throw new Error(
+          `Two of these are one thing in different words: "${twin.what}" and "${option.what}". Replace one with something that differs in kind: another intention, another subject, another outcome.`,
+        );
+    }
+    const index = drawConsidered(options, roll);
+    return {
+      result: ok(
+        JSON.stringify({
+          drawn: options[index]!.what,
+          index: index + 1,
+          of: options.length,
+          note: "This is what happens. Write from it as it is; do not bend it back toward another of the options.",
+        }),
+      ),
+      media: [],
+    };
   }
 
   async function addThreadTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
@@ -2227,9 +2439,16 @@ ${clip(content)}`),
     if (!deps.settings.tools.simulation) state.tick += 1;
     const key = keyFor(state.moods, name);
     const stamp = sceneStamp();
+    // Their own way of carrying this kind of feeling, in place of one answer for everybody who feels it.
+    const kind = mannerKindFor(appraisal.emotion);
+    const isCard = deps.characters.some((entry) => sameName(entry.name, name));
+    const own = kind ? mannerOf(state, name, { talk: !isCard })[kind] : undefined;
+    const shows = appraisal.intensity > 0 ? drawShowLevel(appraisal.intensity, roll) : "nothing";
     state.moods[key] = {
       ...appraisal,
+      ...(own ? { tendency: own } : {}),
       cause: event,
+      shows,
       atTick: state.tick,
       ...(stamp ? { atTime: stamp } : {}),
     };
@@ -2251,8 +2470,10 @@ ${clip(content)}`),
           character: key,
           emotion: appraisal.emotion,
           intensity: appraisal.intensity,
-          tendency: appraisal.tendency,
-          note: "This is what they feel, as it fell. It shows in behaviour and fades with the scene clock; it is never stated.",
+          shows,
+          surface: SHOW_LEVEL_NOTES[shows],
+          ...(shows === "shows" || shows === "takes over" ? { their_way: own ?? appraisal.tendency } : {}),
+          note: "This is what they feel and how much of it is visible, as it fell. It is never stated, and it does not replace what they were already doing or after.",
         }),
       ),
       media: [],
@@ -2271,11 +2492,25 @@ ${clip(content)}`),
           reads: moodWord(now),
           emotion: now.emotion,
           intensity: now.intensity,
-          tendency: now.tendency,
+          ...(now.shows ? { shows: now.shows } : {}),
+          their_way: now.tendency,
           cause: now.cause,
         };
       });
     return { result: ok(JSON.stringify({ moods: entries })), media: [] };
+  }
+
+  async function setMannerTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
+    const name = requirePerson(args);
+    const state = await loadSimulation();
+    const isCard = deps.characters.some((entry) => sameName(entry.name, name));
+    const manner = mannerOf(state, name, { talk: !isCard });
+    for (const kind of [...REAGENT_MANNER_KINDS, "talk"] as const) {
+      const value = str(args[kind]).trim();
+      if (value) manner[kind] = value.slice(0, 200);
+    }
+    await saveSimulation(state);
+    return { result: ok(JSON.stringify({ character: keyFor(state.manners, name), ways: manner })), media: [] };
   }
 
   // ── Speech ──
@@ -2311,6 +2546,11 @@ ${clip(content)}`),
     const tactic = objectiveKey ? state.objectives[objectiveKey]!.tactic : undefined;
     const shape = drawTurnShape({ mood, status, hasTactic: !!tactic }, (max) => randomInt(0, max));
     const voiceKey = findKey(state.voices, name);
+    const voice = voiceKey ? state.voices[voiceKey]! : null;
+    const spoken = shape !== "silence";
+    const rough = spoken && typeof voice?.disfluency === "number" && roll(100) < voice.disfluency * 100;
+    const mannerKey = findKey(state.manners, name);
+    const talk = mannerKey ? state.manners[mannerKey]!.talk : undefined;
     return {
       result: ok(
         JSON.stringify({
@@ -2318,7 +2558,17 @@ ${clip(content)}`),
           shape,
           note: TURN_SHAPE_NOTES[shape],
           ...(shape === "pursue tactic" && tactic ? { tactic } : {}),
-          ...(voiceKey ? { voice: voiceSummary(state.voices[voiceKey]!) } : {}),
+          ...(voice ? { voice: voiceSummary(voice) } : {}),
+          ...(talk ? { talks: talk } : {}),
+          ...(rough
+            ? {
+                rough: drawRoughness(roll),
+                rough_note:
+                  "This line comes out rough in this form, once. It is in the grammar and the order of the words: no dots, no trailing off, no stammered letters.",
+              }
+            : spoken && voice?.disfluency !== undefined
+              ? { rough: "no: this line comes out clean" }
+              : {}),
         }),
       ),
       media: [],
@@ -2342,8 +2592,8 @@ ${clip(content)}`),
 
   async function scenePressureTool(): Promise<ReagentToolOutcome> {
     const state = await loadSimulation();
-    const roll = randomInt(0, 100);
-    if (roll < 65) {
+    const chance = randomInt(0, 100);
+    if (chance < 65) {
       const habits: string[] = [];
       for (const row of tracker) {
         const content = await readFile(join(deps.workspaceDir, dossierRelPath(row.name)), "utf8").catch(() => "");
@@ -2364,23 +2614,13 @@ ${clip(content)}`),
         media: [],
       };
     }
-    if (roll < 85) {
-      const frictions = [
-        "a phone buzzes and is ignored or not",
-        "someone needs the bathroom, the kettle, a charger",
-        "the weather turns a notch",
-        "a small thing is missing: keys, a lighter, the remote",
-        "a neighbour, a delivery or a noise outside",
-        "someone is hungry and says nothing",
-        "a text arrives from someone off-screen",
-        "the time is later than anyone thought",
-      ];
+    if (chance < 85) {
       return {
         result: ok(
           JSON.stringify({
             draw: "friction",
-            what: frictions[randomInt(0, frictions.length)],
-            note: "Small and unresolved; it costs a minute, not a scene.",
+            what: drawFriction(roll),
+            note: "A kind of thing; the particulars are whatever this place and these people make of it. Small and unresolved; it costs a minute, not a scene.",
           }),
         ),
         media: [],
@@ -2479,6 +2719,7 @@ ${clip(content)}`),
     set_status: setStandingTool,
     appraise: appraiseTool,
     mood_check: moodCheckTool,
+    set_manner: setMannerTool,
     set_voice: setVoiceTool,
     turn_shape: turnShapeTool,
     mean_vs_say: meanVsSayTool,
@@ -2491,6 +2732,7 @@ ${clip(content)}`),
     set_scene: setSceneTool,
     resolve_chance: resolveChanceTool,
     pick_random: pickRandomTool,
+    consider: considerTool,
     add_thread: addThreadTool,
     resolve_thread: resolveThreadTool,
     set_whereabouts: setWhereaboutsTool,
