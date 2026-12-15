@@ -75,6 +75,11 @@ const FAMILIES: Array<{ id: ReagentToolFamily; labelKey: string; descriptionKey:
     labelKey: "ui.chat.reagent.family.lorebook",
     descriptionKey: "ui.chat.reagent.family.lorebookDescription",
   },
+  {
+    id: "noodle",
+    labelKey: "ui.chat.reagent.family.noodle",
+    descriptionKey: "ui.chat.reagent.family.noodleDescription",
+  },
   { id: "web", labelKey: "ui.chat.reagent.family.web", descriptionKey: "ui.chat.reagent.family.webDescription" },
   {
     id: "images",

@@ -894,6 +894,11 @@ import {
   persistReagentSentImages,
   type ReagentImageDraft,
 } from "../services/reagent/reagent-images.js";
+import {
+  applyReagentNoodleActions,
+  retractReagentNoodle,
+  type ReagentNoodleAction,
+} from "../services/reagent/reagent-noodle.js";
 import { normalizeContextInjections } from "./generate/agent-normalizers.js";
 import {
   buildGenerationPromptPresetCandidates,
@@ -3497,6 +3502,7 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
       const reagentPendingStatusUpdates: PresentCharacterUpdate[] = [];
       const reagentPendingRemovals: string[] = [];
       const reagentPendingScene: ReagentScenePatch = {};
+      const reagentPendingNoodle: ReagentNoodleAction[] = [];
       // Every responder in a turn starts from the same event list, so a later one's list is laid
       // over the earlier one's rather than replacing it.
       const mergeReagentScenePatch = (patch: ReagentScenePatch | undefined) => {
@@ -9514,6 +9520,7 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
           reagentRemovedCharacters: string[];
           /** set_scene fields, applied through the world-state path once the reply is saved. */
           reagentScenePatch: ReagentScenePatch;
+          reagentNoodleActions: ReagentNoodleAction[];
         } | null> => {
           if (
             chatMode === "conversation" &&
@@ -9994,6 +10001,7 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
           const reagentStatusPatches: PresentCharacterUpdate[] = [];
           const reagentRemovedCharacters: string[] = [];
           const reagentScenePatch: ReagentScenePatch = {};
+          const reagentNoodleActions: ReagentNoodleAction[] = [];
           let reagentExecutor: ReturnType<typeof createReagentExecutor> | null = null;
           const reagentMedia: ReagentMedia[] = [];
           /** Drafts the writer chose with send_image; attached when the reply is saved. */
@@ -10047,6 +10055,7 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
                 onStatusPatch: (update) => reagentStatusPatches.push(update),
                 onRosterRemove: (reference) => reagentRemovedCharacters.push(reference),
                 onScenePatch: (patch) => Object.assign(reagentScenePatch, patch),
+                onNoodleAction: (action) => reagentNoodleActions.push(action),
                 images: effectiveReagentSettings.tools.images
                   ? createReagentImageTools({
                       db: app.db,
@@ -12037,6 +12046,7 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
                 reagentStatusPatches: [],
                 reagentRemovedCharacters: [],
                 reagentScenePatch: {},
+                reagentNoodleActions: [],
                 characterId: targetCharId,
               };
             }
@@ -13120,6 +13130,7 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
             reagentStatusPatches,
             reagentRemovedCharacters,
             reagentScenePatch,
+            reagentNoodleActions,
           };
         };
 
@@ -13287,6 +13298,7 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
             reagentPendingStatusUpdates.push(...(genResult.reagentStatusPatches ?? []));
             reagentPendingRemovals.push(...(genResult.reagentRemovedCharacters ?? []));
             mergeReagentScenePatch(genResult.reagentScenePatch);
+            reagentPendingNoodle.push(...(genResult.reagentNoodleActions ?? []));
             // Rewrite agents rewrite only the last reply, so an earlier responder's held parts show their text again.
             if (holdForTextRewrite)
               for (const part of lastReplyEarlierParts)
@@ -13487,6 +13499,7 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
             reagentPendingStatusUpdates.push(...(genResult.reagentStatusPatches ?? []));
             reagentPendingRemovals.push(...(genResult.reagentRemovedCharacters ?? []));
             mergeReagentScenePatch(genResult.reagentScenePatch);
+            reagentPendingNoodle.push(...(genResult.reagentNoodleActions ?? []));
             currentIterationSavedMsg = genResult.savedMsg;
             recordExpressionTarget(genResult.savedMsg, genResult.characterId);
             for (let cmdIndex = 0; cmdIndex < genResult.commands.length; cmdIndex++) {
@@ -15074,6 +15087,19 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
               success: true,
               error: null,
             });
+          }
+
+          // A character's Noodle posts, replies and likes go out now that the reply exists. A regenerate
+          // first takes back what the reply it replaces had put there, so a reroll does not double it.
+          if (lastSavedMsg && (reagentPendingNoodle.length > 0 || input.regenerateMessageId)) {
+            const savedId = (lastSavedMsg as any).id as string;
+            const replaced = input.regenerateMessageId ? parseExtra(regenMsg?.extra).reagentNoodle : null;
+            if (Array.isArray(replaced) && replaced.length > 0) await retractReagentNoodle(app.db, replaced);
+            const kept = input.continueMessageId ? parseExtra((lastSavedMsg as any).extra).reagentNoodle : null;
+            const sent = await applyReagentNoodleActions(app.db, reagentPendingNoodle.splice(0));
+            const all = [...(Array.isArray(kept) ? kept : []), ...sent];
+            if (all.length > 0 || (Array.isArray(replaced) && replaced.length > 0))
+              await chats.updateMessageExtra(savedId, { reagentNoodle: all });
           }
 
           // set_scene rides the world-state path so field locks, maps and the journal apply to it.

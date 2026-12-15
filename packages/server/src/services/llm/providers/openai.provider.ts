@@ -1825,6 +1825,16 @@ export class OpenAIProvider extends BaseLLMProvider {
       } else if (this.hasExplicitReasoningDisable(options.reasoningEffort)) {
         // Fork: Fable and Mythos 5 always think, behind a gateway too, so Off sends their lightest level.
         body.reasoning_effort = /claude-(?:fable|mythos)-5/u.test(capabilityModelId(options.model)) ? "low" : "none";
+      } else if (
+        ["verre-1203", "qwen4-unbound-256k"].includes(bareCapabilityModelId(options.model)) &&
+        this.isLocalInferenceEndpoint() &&
+        this.hasActiveReasoningEffort(options.reasoningEffort)
+      ) {
+        // Qwen4 accepts low, high and xhigh. Keep its default high for a shared Medium preset.
+        body.reasoning_effort =
+          bareCapabilityModelId(options.model) === "qwen4-unbound-256k" && options.reasoningEffort === "medium"
+            ? "high"
+            : options.reasoningEffort;
       } else if (this.shouldSendReasoningEffort(options.model, options.reasoningEffort)) {
         body.reasoning_effort = options.reasoningEffort;
       } else if (

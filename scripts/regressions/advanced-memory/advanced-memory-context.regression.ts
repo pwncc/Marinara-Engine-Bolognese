@@ -278,4 +278,18 @@ const fitting = fitMessagesToContext(limited.providerMessages, {
 });
 assert.equal(fitting.trimmed, false);
 assert.equal(fitting.maxTokens, 4096, "managed context preserves the requested completion reserve");
+const prefill = {
+  role: "assistant" as const,
+  content: "",
+  providerMetadata: { partial: true, reasoning_content: "Consider the scene first." },
+};
+for (const maxContextTokens of [65_000, 12_000]) {
+  const prepared = await prepareAdvancedMemoryContext({
+    ...input,
+    settings: { ...settings, maxContextTokens },
+    messages: [...prompt, { role: "system", content: "" }, prefill],
+  });
+  assert.deepEqual(prepared.providerMessages.at(-1), prefill, "keep a reasoning-only prefill after memory selection");
+  assert.equal(prepared.providerMessages.filter((message) => !message.content).length, 1);
+}
 process.stdout.write("Advanced memory complete-context regression passed.\n");

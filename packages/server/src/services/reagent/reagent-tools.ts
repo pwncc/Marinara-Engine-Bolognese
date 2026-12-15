@@ -48,6 +48,12 @@ import { optimizeNoodleVisionImage } from "../noodle/noodle-vision.js";
 import { stripHtml, decodeHtmlEntities } from "../professor-mari/fandom-mediawiki/html-text.js";
 import type { LorebookSearchFn, ToolExecutionResult } from "../tools/tool-executor.js";
 import { createApproval, createQuestion } from "./reagent-approvals.js";
+import {
+  REAGENT_NOODLE_LIMITS,
+  createReagentNoodleReader,
+  noodleAccountOf,
+  type ReagentNoodleAction,
+} from "./reagent-noodle.js";
 import { judgeCommand, runShellCommand } from "./reagent-shell.js";
 import {
   SHOW_LEVEL_NOTES,
@@ -132,6 +138,8 @@ export interface ReagentExecutorDeps {
   onRosterRemove: (reference: string) => void;
   /** Present when the images family is on and the chat can draw. */
   images?: ReagentImageTools;
+  /** A Noodle post, reply or like a character made; the route puts it on Noodle when the reply is saved. */
+  onNoodleAction?: (action: ReagentNoodleAction) => void;
   /** set_scene fields, applied to the World State tracker once the reply is saved. */
   onScenePatch: (patch: ReagentScenePatch) => void;
   onFileVersion: (workspaceRelativePath: string, content: string | null) => void;
@@ -615,6 +623,50 @@ const ASK_TOOLS: LLMToolDefinition[] = [
   ),
 ];
 
+const NOODLE_TOOLS: LLMToolDefinition[] = [
+  def(
+    "noodle_feed",
+    "Read the newest posts on Noodle, the social network the characters and the user share: who posted what, when, and how it is going (likes, replies). Use it to see what the people in this chat would have seen on their own feed. Only reads.",
+    {
+      limit: { type: "integer", description: "How many posts (default 12, max 30)." },
+      author: { type: "string", description: "Only posts by this display name or @handle." },
+    },
+  ),
+  def(
+    "read_noodle_post",
+    "Read one Noodle post in full with every reply under it (reply ids included, to answer a particular comment).",
+    { post: { type: "string", description: "Post id from noodle_feed." } },
+    ["post"],
+  ),
+  def(
+    "noodle_post",
+    `Post on Noodle as one of this chat's characters, in their own voice, once they would actually do it: short and ordinary, the way people post, not a statement about the scene. It goes out when this reply is saved, and regenerating the reply takes it back. The character must have a Noodle account (the user invites them there). At most ${REAGENT_NOODLE_LIMITS.post} per reply. Never post as the user.`,
+    {
+      character: { type: "string", description: "Who posts. Optional when only one character is speaking." },
+      content: { type: "string", description: "The post text; @handle mentions work." },
+      quote: { type: "string", description: "Post id to quote, optional." },
+    },
+    ["content"],
+  ),
+  def(
+    "noodle_reply",
+    `Comment on a Noodle post as one of this chat's characters, or answer one of its comments. Goes out when this reply is saved. At most ${REAGENT_NOODLE_LIMITS.reply} per reply; most replies have none.`,
+    {
+      character: { type: "string" },
+      post: { type: "string", description: "Post id." },
+      content: { type: "string" },
+      reply_to: { type: "string", description: "Comment id to answer, optional." },
+    },
+    ["post", "content"],
+  ),
+  def(
+    "noodle_like",
+    `Like a Noodle post as one of this chat's characters. Goes out when this reply is saved. At most ${REAGENT_NOODLE_LIMITS.like} per reply.`,
+    { character: { type: "string" }, post: { type: "string", description: "Post id." } },
+    ["post"],
+  ),
+];
+
 const IMAGE_SOURCE_HELP =
   "`avatar:<name>` (a character's or tracked person's picture), `persona` (the user's), `gallery:<id>` (a picture in this chat), or the path of a draft or any image in the workspace";
 
@@ -750,7 +802,7 @@ const FAMILY_TOOLS: Record<ReagentToolFamily, LLMToolDefinition[]> = {
   lorebook: LOREBOOK_TOOLS,
   web: WEB_TOOLS,
   shell: SHELL_TOOLS,
-  noodle: [],
+  noodle: NOODLE_TOOLS,
   images: IMAGES_TOOLS,
 };
 
@@ -1223,6 +1275,11 @@ export function buildReagentPromptBlock(input: {
   if (input.settings.tools.ask) {
     lines.push(
       "Asking: when the user's message, an earlier message or their intent could be read more than one way and the reply would differ, ask_user() while you reason and wait for the answer; offer options and they can pick one or write their own. Ask as often as it helps, never inside the reply. Their answers below are settled.",
+    );
+  }
+  if (input.settings.tools.noodle) {
+    lines.push(
+      "Noodle: the characters and the user share a social network. noodle_feed() shows what is on it, and a character who would plausibly have looked can have seen it; they know nothing of it otherwise. Acting on it is rare and is a character's own choice: noodle_post for something they would put online unprompted (short, ordinary, in their own voice, not a recap of the scene), noodle_reply or noodle_like for something they would actually react to. Never for the user, and never because the scene needs a beat. It goes out when this reply is saved. The reply itself never mentions Noodle tools.",
     );
   }
   if (input.settings.tools.images) {
@@ -2702,6 +2759,94 @@ ${clip(content)}`),
     };
   }
 
+  // ── Noodle ──
+
+  const noodleReader = createReagentNoodleReader(deps.db);
+  const queuedNoodle = { post: 0, reply: 0, like: 0 };
+
+  /** The character acting and the account they act as. */
+  async function noodleActor(args: Record<string, unknown>) {
+    const character = findCharacter(str(args.character));
+    if (!character) {
+      throw new Error(
+        `Say which character: ${deps.characters.map((entry) => entry.name).join(", ") || "none in this chat"}.`,
+      );
+    }
+    if (!deps.characters.some((entry) => entry.id === character.id))
+      throw new Error(`${character.name} is not one of this chat's characters; only they can act on Noodle here.`);
+    return { character, account: await noodleAccountOf(deps.db, character) };
+  }
+
+  function queueNoodle(kind: keyof typeof queuedNoodle, action: ReagentNoodleAction): string {
+    if (!deps.onNoodleAction) throw new Error("Noodle is not available in this chat.");
+    if (queuedNoodle[kind] >= REAGENT_NOODLE_LIMITS[kind])
+      throw new Error(`That is as many as one reply gets (${REAGENT_NOODLE_LIMITS[kind]}). Leave it for another time.`);
+    queuedNoodle[kind] += 1;
+    deps.onNoodleAction(action);
+    return "Queued. It goes out when this reply is saved, and regenerating the reply takes it back.";
+  }
+
+  async function noodleFeedTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
+    const text = await noodleReader.feed({
+      ...(args.limit !== undefined ? { limit: num(args.limit, 12) } : {}),
+      ...(str(args.author).trim() ? { author: str(args.author) } : {}),
+    });
+    return { result: ok(clip(text)), media: [] };
+  }
+
+  async function readNoodlePostTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
+    return { result: ok(clip(await noodleReader.read(str(args.post)))), media: [] };
+  }
+
+  async function noodlePostTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
+    const content = str(args.content).trim();
+    if (!content) throw new Error("content is required.");
+    if (content.length > 1000) throw new Error("Posts are short: keep it under 1000 characters.");
+    const { character, account } = await noodleActor(args);
+    const quote = str(args.quote).trim();
+    if (quote) {
+      const problem = await noodleReader.checkTarget(quote);
+      if (problem) throw new Error(problem);
+    }
+    const note = queueNoodle("post", {
+      kind: "post",
+      accountId: account.id,
+      content,
+      ...(quote ? { quotePostId: quote } : {}),
+    });
+    return { result: ok(`${character.name} posts as @${account.handle}. ${note}`), media: [] };
+  }
+
+  async function noodleReplyTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
+    const content = str(args.content).trim();
+    const postId = str(args.post).trim();
+    if (!content || !postId) throw new Error("post and content are required.");
+    if (content.length > 600) throw new Error("Comments are short: keep it under 600 characters.");
+    const { character, account } = await noodleActor(args);
+    const replyTo = str(args.reply_to).trim();
+    const problem = await noodleReader.checkTarget(postId, replyTo || undefined);
+    if (problem) throw new Error(problem);
+    const note = queueNoodle("reply", {
+      kind: "reply",
+      accountId: account.id,
+      postId,
+      content,
+      ...(replyTo ? { parentInteractionId: replyTo } : {}),
+    });
+    return { result: ok(`${character.name} replies as @${account.handle}. ${note}`), media: [] };
+  }
+
+  async function noodleLikeTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
+    const postId = str(args.post).trim();
+    if (!postId) throw new Error("post is required.");
+    const { character, account } = await noodleActor(args);
+    const problem = await noodleReader.checkTarget(postId);
+    if (problem) throw new Error(problem);
+    if (await noodleReader.alreadyLiked(account.id, postId)) throw new Error(`${character.name} already liked that.`);
+    const note = queueNoodle("like", { kind: "like", accountId: account.id, postId });
+    return { result: ok(`${character.name} likes it. ${note}`), media: [] };
+  }
+
   const imageTool =
     (name: keyof ReagentImageTools) =>
     async (args: Record<string, unknown>): Promise<ReagentToolOutcome> => {
@@ -2717,6 +2862,11 @@ ${clip(content)}`),
     list_images: imageTool("list"),
     send_image: imageTool("send"),
     ask_user: askUserTool,
+    noodle_feed: noodleFeedTool,
+    read_noodle_post: readNoodlePostTool,
+    noodle_post: noodlePostTool,
+    noodle_reply: noodleReplyTool,
+    noodle_like: noodleLikeTool,
     learn: learnTool,
     knows: knowsTool,
     forget: forgetTool,

@@ -228,9 +228,17 @@ export function clearUnusedRuntimeAgentSections(
 export const clearUnusedRuntimeAgentSectionsForTest = clearUnusedRuntimeAgentSections;
 
 export function pruneEmptyPromptWrappers(
-  messages: Array<{ content: string; images?: readonly unknown[] | null; files?: readonly unknown[] | null }>,
+  messages: Array<{
+    content: string;
+    images?: readonly unknown[] | null;
+    files?: readonly unknown[] | null;
+    providerMetadata?: Record<string, unknown>;
+  }>,
 ): void {
   for (let i = messages.length - 1; i >= 0; i--) {
+    // Reasoning-only prefills carry their text in provider metadata, with no visible content.
+    const metadata = messages[i]!.providerMetadata;
+    if (metadata?.partial === true && metadata.reasoning_content) continue;
     const content = messages[i]!.content.trim();
     if (isEmptyPromptWrapper(content) && !messages[i]!.images?.length && !messages[i]!.files?.length) {
       messages.splice(i, 1);

@@ -69,11 +69,7 @@ try {
     undefined,
     "custom",
   );
-  // The fixture listens on loopback, which the provider treats as a local inference server; the case under test is a
-  // remote gateway.
-  Object.assign(provider, { isLocalInferenceEndpoint: () => false });
-
-  const send = async (model: string, stored: "medium" | "maximum") => {
+  const send = async (model: string, stored: "low" | "medium" | "maximum") => {
     requests.length = 0;
     const reasoningEffort = resolveProviderReasoningEffort({ provider: "custom", model, reasoningEffort: stored });
     const result = await provider.chatComplete([{ role: "user", content: "think" }], {
@@ -86,6 +82,17 @@ try {
     return requests;
   };
 
+  assert.equal((await send("verre-1203", "medium"))[0]?.reasoning_effort, "medium");
+  assert.equal((await send("verre-1203", "maximum"))[0]?.reasoning_effort, "high");
+  assert.equal((await send("qwen4-unbound-256k", "low"))[0]?.reasoning_effort, "low");
+  assert.equal((await send("qwen4-unbound-256k", "medium"))[0]?.reasoning_effort, "high");
+  assert.equal((await send("qwen4-unbound-256k", "maximum"))[0]?.reasoning_effort, "high");
+  assert.equal("reasoning_effort" in (await send("custom-model", "medium"))[0]!, false);
+
+  // The rest of the fixtures cover remote gateways.
+  Object.assign(provider, { isLocalInferenceEndpoint: () => false });
+  assert.equal("reasoning_effort" in (await send("verre-1203", "medium"))[0]!, false);
+  assert.equal("reasoning_effort" in (await send("qwen4-unbound-256k", "low"))[0]!, false);
   assert.equal((await send("claude-haiku-5-5", "maximum"))[0]?.reasoning_effort, "max");
   assert.equal((await send("gemini-3.5-flash-lite", "medium"))[0]?.reasoning_effort, "medium");
   assert.equal((await send("deepseek-v4-flash", "maximum"))[0]?.reasoning_effort, "high");
