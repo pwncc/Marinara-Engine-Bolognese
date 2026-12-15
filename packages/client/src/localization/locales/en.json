@@ -12463,7 +12463,7 @@
   "ui.chat.reagent.family.minds": "Minds",
   "ui.chat.reagent.family.mindsDescription": "Per person: what they know (nobody reacts to what is not in their ledger), what they want and how they are going about it, and how they play status to whoever is in front of them.",
   "ui.chat.reagent.family.noodle": "Noodle",
-  "ui.chat.reagent.family.noodleDescription": "Read the Noodle feed, and let this chat's characters post, reply and like as themselves. Only characters you invited to Noodle can act, never your persona, and a post goes out when the reply is saved. Regenerating that reply takes it back.",
+  "ui.chat.reagent.family.noodleDescription": "The whole Noodle app for this chat's characters: read the feed, profiles and notifications, and post (with a picture or a poll), reply, like, repost, vote, follow, edit, delete and update their profile as themselves. Only characters you invited to Noodle can act, never your persona. Things go out when the reply is saved, and regenerating that reply takes back posts, comments, likes, reposts, votes and follows. Noodle has no video.",
   "ui.chat.reagent.family.notes": "Character notes",
   "ui.chat.reagent.family.notesDescription": "A dossier per person: growth, relationship shifts, goals, secrets and promises, read back before scenes that matter.",
   "ui.chat.reagent.family.recall": "Recall",

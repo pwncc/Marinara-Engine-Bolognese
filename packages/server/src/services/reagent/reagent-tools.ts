@@ -22,6 +22,7 @@ import {
   buildPresentCharacterUpdate,
   decayedReagentMood,
   isOverusedName,
+  noodlePollInputSchema,
   parseReagentSimulation,
   readReagentQuestions,
   type PresentCharacter,
@@ -52,7 +53,9 @@ import {
   REAGENT_NOODLE_LIMITS,
   createReagentNoodleReader,
   noodleAccountOf,
+  noodleLimitOf,
   type ReagentNoodleAction,
+  type ReagentNoodleLimit,
 } from "./reagent-noodle.js";
 import { judgeCommand, runShellCommand } from "./reagent-shell.js";
 import {
@@ -623,10 +626,18 @@ const ASK_TOOLS: LLMToolDefinition[] = [
   ),
 ];
 
+const NOODLE_WHO = {
+  character: {
+    type: "string",
+    description: "Which of this chat's characters acts. Optional when only one is speaking.",
+  },
+};
+const NOODLE_POST_ID = { type: "string", description: "Post id from noodle_feed or noodle_profile." };
+
 const NOODLE_TOOLS: LLMToolDefinition[] = [
   def(
     "noodle_feed",
-    "Read the newest posts on Noodle, the social network the characters and the user share: who posted what, when, and how it is going (likes, replies). Use it to see what the people in this chat would have seen on their own feed. Only reads.",
+    "Read the newest posts on Noodle, the social network the characters and the user share: who posted what, when, and how it is going (likes, replies, polls). Use it to see what the people in this chat would have seen on their own feed. Only reads.",
     {
       limit: { type: "integer", description: "How many posts (default 12, max 30)." },
       author: { type: "string", description: "Only posts by this display name or @handle." },
@@ -634,36 +645,117 @@ const NOODLE_TOOLS: LLMToolDefinition[] = [
   ),
   def(
     "read_noodle_post",
-    "Read one Noodle post in full with every reply under it (reply ids included, to answer a particular comment).",
-    { post: { type: "string", description: "Post id from noodle_feed." } },
+    "Read one Noodle post in full with every reply under it (reply ids included, to answer a particular comment) and, for a poll, its options.",
+    { post: NOODLE_POST_ID },
     ["post"],
   ),
   def(
+    "noodle_profile",
+    "Look at someone's Noodle profile: bio, location, who they follow, who follows them and their latest posts. Without `who`, the acting character's own.",
+    { ...NOODLE_WHO, who: { type: "string", description: "Display name or @handle of anyone on Noodle." } },
+  ),
+  def(
+    "noodle_notifications",
+    "What has happened around a character on Noodle lately: replies, likes, reposts, votes and mentions of their posts and comments, newest first. What they would see when they open the app.",
+    NOODLE_WHO,
+  ),
+  def(
     "noodle_post",
-    `Post on Noodle as one of this chat's characters, in their own voice, once they would actually do it: short and ordinary, the way people post, not a statement about the scene. It goes out when this reply is saved, and regenerating the reply takes it back. The character must have a Noodle account (the user invites them there). At most ${REAGENT_NOODLE_LIMITS.post} per reply. Never post as the user.`,
+    `Post on Noodle as one of this chat's characters, in their own voice, once they would actually do it: short and ordinary, the way people post, not a statement about the scene. May carry a picture, a poll, or quote another post. It goes out when this reply is saved. The character must have a Noodle account (the user invites them there). At most ${REAGENT_NOODLE_LIMITS.post} per reply. Never post as the user.`,
     {
-      character: { type: "string", description: "Who posts. Optional when only one character is speaking." },
+      ...NOODLE_WHO,
       content: { type: "string", description: "The post text; @handle mentions work." },
-      quote: { type: "string", description: "Post id to quote, optional." },
+      image: {
+        type: "string",
+        description:
+          "A picture to attach: the path of a draft from generate_image or any image in your workspace. Noodle takes pictures only, no video.",
+      },
+      poll: {
+        type: "object",
+        description: "A poll under the post: a question and two to four different options.",
+        properties: {
+          question: { type: "string" },
+          options: { type: "array", items: { type: "string" }, description: "Two to four options." },
+        },
+        required: ["question", "options"],
+      },
+      quote: { ...NOODLE_POST_ID, description: "Post id to quote." },
     },
     ["content"],
   ),
   def(
     "noodle_reply",
-    `Comment on a Noodle post as one of this chat's characters, or answer one of its comments. Goes out when this reply is saved. At most ${REAGENT_NOODLE_LIMITS.reply} per reply; most replies have none.`,
+    `Comment on a Noodle post as one of this chat's characters, or answer one of its comments. May carry a picture. Goes out when this reply is saved. At most ${REAGENT_NOODLE_LIMITS.reply} per reply; most replies have none.`,
     {
-      character: { type: "string" },
-      post: { type: "string", description: "Post id." },
+      ...NOODLE_WHO,
+      post: NOODLE_POST_ID,
       content: { type: "string" },
-      reply_to: { type: "string", description: "Comment id to answer, optional." },
+      reply_to: { type: "string", description: "Comment id to answer." },
+      image: { type: "string", description: "Path of a picture in your workspace to attach." },
     },
     ["post", "content"],
   ),
   def(
     "noodle_like",
-    `Like a Noodle post as one of this chat's characters. Goes out when this reply is saved. At most ${REAGENT_NOODLE_LIMITS.like} per reply.`,
-    { character: { type: "string" }, post: { type: "string", description: "Post id." } },
+    `Like a Noodle post as one of this chat's characters. At most ${REAGENT_NOODLE_LIMITS.like} per reply.`,
+    { ...NOODLE_WHO, post: NOODLE_POST_ID },
     ["post"],
+  ),
+  def(
+    "noodle_repost",
+    `Repost someone's Noodle post onto the character's own timeline. At most ${REAGENT_NOODLE_LIMITS.repost} per reply.`,
+    { ...NOODLE_WHO, post: NOODLE_POST_ID },
+    ["post"],
+  ),
+  def(
+    "noodle_vote",
+    `Vote in a poll on a Noodle post as one of this chat's characters; one vote per poll. At most ${REAGENT_NOODLE_LIMITS.vote} per reply.`,
+    {
+      ...NOODLE_WHO,
+      post: NOODLE_POST_ID,
+      option: { type: "string", description: "The option's number or its text, as read_noodle_post shows it." },
+    },
+    ["post", "option"],
+  ),
+  def(
+    "noodle_follow",
+    `Follow someone on Noodle, or stop following them, as one of this chat's characters. Anyone can be followed, the user included. At most ${REAGENT_NOODLE_LIMITS.follow} per reply.`,
+    {
+      ...NOODLE_WHO,
+      who: { type: "string", description: "Display name or @handle." },
+      follow: { type: "boolean", description: "False to unfollow. Default true." },
+    },
+    ["who"],
+  ),
+  def(
+    "noodle_edit",
+    "Edit the character's own post or comment on Noodle. Give a post id, or a comment id (with its post id). Not undone by regenerating the reply.",
+    {
+      ...NOODLE_WHO,
+      post: NOODLE_POST_ID,
+      comment: { type: "string", description: "Comment id, to edit a comment instead of the post." },
+      content: { type: "string", description: "The new text." },
+    },
+    ["content"],
+  ),
+  def(
+    "noodle_delete",
+    "Delete the character's own post or comment on Noodle, or take back a like or repost they gave. Not undone by regenerating the reply.",
+    {
+      ...NOODLE_WHO,
+      post: NOODLE_POST_ID,
+      comment: { type: "string", description: "Comment id, to delete a comment instead of a post." },
+      undo: {
+        type: "string",
+        enum: ["like", "repost"],
+        description: "Take back their like or repost of `post` instead of deleting anything.",
+      },
+    },
+  ),
+  def(
+    "noodle_set_profile",
+    "Change the character's own Noodle bio or location, as they would in their profile settings. Not undone by regenerating the reply.",
+    { ...NOODLE_WHO, bio: { type: "string", description: "Up to 500 characters." }, location: { type: "string" } },
   ),
 ];
 
@@ -1279,7 +1371,7 @@ export function buildReagentPromptBlock(input: {
   }
   if (input.settings.tools.noodle) {
     lines.push(
-      "Noodle: the characters and the user share a social network. noodle_feed() shows what is on it, and a character who would plausibly have looked can have seen it; they know nothing of it otherwise. Acting on it is rare and is a character's own choice: noodle_post for something they would put online unprompted (short, ordinary, in their own voice, not a recap of the scene), noodle_reply or noodle_like for something they would actually react to. Never for the user, and never because the scene needs a beat. It goes out when this reply is saved. The reply itself never mentions Noodle tools.",
+      "Noodle: the characters and the user share a social network, and you have the whole app for any of this chat's characters who were invited to it: noodle_feed, read_noodle_post, noodle_profile and noodle_notifications to look; noodle_post (text, a picture from your workspace, a poll, a quote), noodle_reply, noodle_like, noodle_repost, noodle_vote, noodle_follow, noodle_edit, noodle_delete and noodle_set_profile to act. A character knows only what they would have seen: someone who has not opened the app has not seen the feed. Acting on it is a character's own choice, rare and ordinary, the way people really use it (a quick post, a like in passing, a reply to a friend), never a recap of the scene and never because the scene needs a beat. Never for the user. Posts, comments, likes, reposts, votes and follows go out when this reply is saved and are taken back if it is regenerated. The reply itself never mentions Noodle tools.",
     );
   }
   if (input.settings.tools.images) {
@@ -2762,7 +2854,15 @@ ${clip(content)}`),
   // ── Noodle ──
 
   const noodleReader = createReagentNoodleReader(deps.db);
-  const queuedNoodle = { post: 0, reply: 0, like: 0 };
+  const queuedNoodle: Record<ReagentNoodleLimit, number> = {
+    post: 0,
+    reply: 0,
+    like: 0,
+    repost: 0,
+    vote: 0,
+    follow: 0,
+    change: 0,
+  };
 
   /** The character acting and the account they act as. */
   async function noodleActor(args: Record<string, unknown>) {
@@ -2777,14 +2877,35 @@ ${clip(content)}`),
     return { character, account: await noodleAccountOf(deps.db, character) };
   }
 
-  function queueNoodle(kind: keyof typeof queuedNoodle, action: ReagentNoodleAction): string {
+  /** Queues an action, spending its allowance. */
+  function queueNoodle(action: ReagentNoodleAction): string {
     if (!deps.onNoodleAction) throw new Error("Noodle is not available in this chat.");
-    if (queuedNoodle[kind] >= REAGENT_NOODLE_LIMITS[kind])
-      throw new Error(`That is as many as one reply gets (${REAGENT_NOODLE_LIMITS[kind]}). Leave it for another time.`);
-    queuedNoodle[kind] += 1;
+    const limit = noodleLimitOf(action.kind);
+    if (queuedNoodle[limit] >= REAGENT_NOODLE_LIMITS[limit])
+      throw new Error(
+        `That is as many as one reply gets (${REAGENT_NOODLE_LIMITS[limit]}). Leave it for another time.`,
+      );
+    queuedNoodle[limit] += 1;
     deps.onNoodleAction(action);
-    return "Queued. It goes out when this reply is saved, and regenerating the reply takes it back.";
+    return "Queued. It goes out when this reply is saved.";
   }
+
+  /** A picture from the workspace, checked now so the post cannot fail for it later. */
+  async function noodlePicture(raw: unknown): Promise<string | undefined> {
+    const path = str(raw).trim();
+    if (!path) return undefined;
+    const { absolute } = resolveReagentPath(path, pathOptions(false));
+    const kind = classifyFileKind(absolute);
+    if (kind === "video") throw new Error("Noodle posts take pictures only, not video.");
+    if (kind !== "image") throw new Error("That is not a picture. Use the path of a draft from generate_image.");
+    const info = await stat(absolute).catch(() => null);
+    if (!info?.isFile()) throw new Error(`No picture at ${path}.`);
+    if (info.size > REAGENT_MAX_IMAGE_BYTES) throw new Error("The picture is larger than 20 MB.");
+    return absolute;
+  }
+
+  const said = (name: string, handle: string, what: string, note: string) =>
+    ({ result: ok(`${name} (@${handle}) ${what}. ${note}`), media: [] }) satisfies ReagentToolOutcome;
 
   async function noodleFeedTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
     const text = await noodleReader.feed({
@@ -2798,6 +2919,18 @@ ${clip(content)}`),
     return { result: ok(clip(await noodleReader.read(str(args.post)))), media: [] };
   }
 
+  async function noodleProfileTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
+    const who = str(args.who).trim();
+    const target = who ? await noodleReader.findAccount(who) : (await noodleActor(args)).account;
+    if (!target) throw new Error(`Nobody called ${who} on Noodle.`);
+    return { result: ok(clip(await noodleReader.profile(target))), media: [] };
+  }
+
+  async function noodleNotificationsTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
+    const { account } = await noodleActor(args);
+    return { result: ok(clip(await noodleReader.notifications(account))), media: [] };
+  }
+
   async function noodlePostTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
     const content = str(args.content).trim();
     if (!content) throw new Error("content is required.");
@@ -2808,13 +2941,27 @@ ${clip(content)}`),
       const problem = await noodleReader.checkTarget(quote);
       if (problem) throw new Error(problem);
     }
-    const note = queueNoodle("post", {
+    let poll: { question: string; options: string[] } | undefined;
+    if (args.poll !== undefined && args.poll !== null) {
+      const parsed = noodlePollInputSchema.safeParse(args.poll);
+      if (!parsed.success) throw new Error("A poll needs a question and two to four different options.");
+      poll = parsed.data;
+    }
+    const imagePath = await noodlePicture(args.image);
+    const note = queueNoodle({
       kind: "post",
       accountId: account.id,
       content,
       ...(quote ? { quotePostId: quote } : {}),
+      ...(poll ? { poll } : {}),
+      ...(imagePath ? { imagePath } : {}),
     });
-    return { result: ok(`${character.name} posts as @${account.handle}. ${note}`), media: [] };
+    return said(
+      character.name,
+      account.handle,
+      `posts${poll ? " a poll" : ""}${imagePath ? " with a picture" : ""}`,
+      note,
+    );
   }
 
   async function noodleReplyTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
@@ -2826,25 +2973,126 @@ ${clip(content)}`),
     const replyTo = str(args.reply_to).trim();
     const problem = await noodleReader.checkTarget(postId, replyTo || undefined);
     if (problem) throw new Error(problem);
-    const note = queueNoodle("reply", {
+    const imagePath = await noodlePicture(args.image);
+    const note = queueNoodle({
       kind: "reply",
       accountId: account.id,
       postId,
       content,
       ...(replyTo ? { parentInteractionId: replyTo } : {}),
+      ...(imagePath ? { imagePath } : {}),
     });
-    return { result: ok(`${character.name} replies as @${account.handle}. ${note}`), media: [] };
+    return said(character.name, account.handle, `replies${imagePath ? " with a picture" : ""}`, note);
   }
 
-  async function noodleLikeTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
+  /** Like and repost share their checks: the post exists and this character has not done it already. */
+  const noodleTouchTool =
+    (kind: "like" | "repost") =>
+    async (args: Record<string, unknown>): Promise<ReagentToolOutcome> => {
+      const postId = str(args.post).trim();
+      if (!postId) throw new Error("post is required.");
+      const { character, account } = await noodleActor(args);
+      const problem = await noodleReader.checkTarget(postId);
+      if (problem) throw new Error(problem);
+      if (await noodleReader.hasInteraction(account.id, postId, kind))
+        throw new Error(`${character.name} already did that.`);
+      return said(
+        character.name,
+        account.handle,
+        kind === "like" ? "likes it" : "reposts it",
+        queueNoodle({ kind, accountId: account.id, postId }),
+      );
+    };
+
+  async function noodleVoteTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
     const postId = str(args.post).trim();
     if (!postId) throw new Error("post is required.");
     const { character, account } = await noodleActor(args);
-    const problem = await noodleReader.checkTarget(postId);
+    const checked = await noodleReader.checkVote(account.id, postId, str(args.option));
+    if (typeof checked === "string") throw new Error(checked);
+    return said(
+      character.name,
+      account.handle,
+      "votes",
+      queueNoodle({ kind: "vote", accountId: account.id, postId, optionId: checked.optionId }),
+    );
+  }
+
+  async function noodleFollowTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
+    const { character, account } = await noodleActor(args);
+    const target = await noodleReader.findAccount(str(args.who));
+    if (!target) throw new Error(`Nobody called ${str(args.who).trim()} on Noodle.`);
+    if (target.id === account.id) throw new Error("They cannot follow themselves.");
+    const followed = args.follow !== false;
+    const already = (account.settings.social.followingAccountIds ?? []).includes(target.id);
+    if (followed === already)
+      throw new Error(`${character.name} ${already ? "already follows" : "does not follow"} ${target.displayName}.`);
+    return said(
+      character.name,
+      account.handle,
+      `${followed ? "follows" : "unfollows"} ${target.displayName}`,
+      queueNoodle({ kind: "follow", accountId: account.id, targetAccountId: target.id, followed }),
+    );
+  }
+
+  async function noodleEditTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
+    const content = str(args.content).trim();
+    if (!content) throw new Error("content is required.");
+    const { character, account } = await noodleActor(args);
+    const interactionId = str(args.comment).trim() || undefined;
+    const postId = str(args.post).trim() || undefined;
+    const problem = await noodleReader.checkOwned(account.id, postId, interactionId);
     if (problem) throw new Error(problem);
-    if (await noodleReader.alreadyLiked(account.id, postId)) throw new Error(`${character.name} already liked that.`);
-    const note = queueNoodle("like", { kind: "like", accountId: account.id, postId });
-    return { result: ok(`${character.name} likes it. ${note}`), media: [] };
+    return said(
+      character.name,
+      account.handle,
+      `edits their ${interactionId ? "comment" : "post"}`,
+      queueNoodle({ kind: "edit", accountId: account.id, content, postId, interactionId }),
+    );
+  }
+
+  async function noodleDeleteTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
+    const { character, account } = await noodleActor(args);
+    const interactionId = str(args.comment).trim() || undefined;
+    const postId = str(args.post).trim() || undefined;
+    const undo = str(args.undo).trim();
+    if (undo === "like" || undo === "repost") {
+      if (!postId) throw new Error("post is required.");
+      if (!(await noodleReader.hasInteraction(account.id, postId, undo)))
+        throw new Error(`${character.name} has not given that ${undo}.`);
+      return said(
+        character.name,
+        account.handle,
+        `takes back their ${undo}`,
+        queueNoodle({ kind: undo === "like" ? "unlike" : "unrepost", accountId: account.id, postId }),
+      );
+    }
+    const problem = await noodleReader.checkOwned(account.id, postId, interactionId);
+    if (problem) throw new Error(problem);
+    return said(
+      character.name,
+      account.handle,
+      `deletes their ${interactionId ? "comment" : "post"}`,
+      queueNoodle({ kind: "delete", accountId: account.id, postId, interactionId }),
+    );
+  }
+
+  async function noodleSetProfileTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
+    const bio = typeof args.bio === "string" ? args.bio.trim() : undefined;
+    const location = typeof args.location === "string" ? args.location.trim() : undefined;
+    if (bio === undefined && location === undefined) throw new Error("Give a bio or a location.");
+    const { character, account } = await noodleActor(args);
+    return said(
+      character.name,
+      account.handle,
+      "updates their profile",
+      queueNoodle({
+        kind: "profile",
+        accountId: account.id,
+        ...(bio !== undefined ? { bio } : {}),
+        ...(location !== undefined ? { location } : {}),
+      }),
+    );
   }
 
   const imageTool =
@@ -2864,9 +3112,17 @@ ${clip(content)}`),
     ask_user: askUserTool,
     noodle_feed: noodleFeedTool,
     read_noodle_post: readNoodlePostTool,
+    noodle_profile: noodleProfileTool,
+    noodle_notifications: noodleNotificationsTool,
     noodle_post: noodlePostTool,
     noodle_reply: noodleReplyTool,
-    noodle_like: noodleLikeTool,
+    noodle_like: noodleTouchTool("like"),
+    noodle_repost: noodleTouchTool("repost"),
+    noodle_vote: noodleVoteTool,
+    noodle_follow: noodleFollowTool,
+    noodle_edit: noodleEditTool,
+    noodle_delete: noodleDeleteTool,
+    noodle_set_profile: noodleSetProfileTool,
     learn: learnTool,
     knows: knowsTool,
     forget: forgetTool,

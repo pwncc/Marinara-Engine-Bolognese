@@ -2,7 +2,7 @@
 // likes once the reply is saved. The user's persona never acts, an uninvited character cannot, and a
 // regenerated reply takes back what the one it replaced had put out.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_REAGENT_SETTINGS } from "../../../packages/shared/src/index.js";
@@ -79,9 +79,17 @@ try {
     reagentToolDefinitions({ ...settings, tools: { ...settings.tools, noodle: on } }).map((tool) => tool.function.name);
   assert.ok(!names(false).includes("noodle_post"));
   assert.ok(
-    ["noodle_feed", "read_noodle_post", "noodle_post", "noodle_reply", "noodle_like"].every((n) =>
-      names(true).includes(n),
-    ),
+    [
+      "noodle_feed",
+      "read_noodle_post",
+      "noodle_post",
+      "noodle_reply",
+      "noodle_like",
+      "noodle_vote",
+      "noodle_follow",
+      "noodle_repost",
+      "noodle_profile",
+    ].every((n) => names(true).includes(n)),
   );
   assert.match(
     buildReagentPromptBlock({ settings, workspaceDir: "w", memory: "", toolNames: [] }),
@@ -129,13 +137,129 @@ try {
   assert.equal((await call("noodle_like", { post: userPost.id })).ok, false, "a second like is refused");
   // (the cap counts per reply, so a new executor would start again; liking twice is refused by the post itself)
 
+  // ── the rest of the app: polls, votes, reposts, follows, pictures, profile, edits and deletions ──
+  const queue2: ReagentNoodleAction[] = [];
+  const executor2 = createReagentExecutor({
+    db,
+    chatId: "scratch",
+    chatName: "Scratch",
+    settings,
+    workspaceDir,
+    characters: [{ id: "c-mira", name: "Mira" }],
+    trackerCharacters: [],
+    scene: { date: "", time: "", location: "", weather: "", temperature: "", recentEvents: [] } as never,
+    callingCharacterId: "c-mira",
+    onStatusPatch: () => {},
+    onRosterRemove: () => {},
+    onScenePatch: () => {},
+    onFileVersion: () => {},
+    onNoodleAction: (action) => queue2.push(action),
+  });
+  const call2 = async (name: string, args: Record<string, unknown>) => {
+    const outcome = await executor2.execute({
+      id: `call2-${++calls}`,
+      type: "function",
+      function: { name, arguments: JSON.stringify(args) },
+    });
+    return { ok: outcome.result.success, text: outcome.result.result };
+  };
+  // a one-pixel picture in the workspace, as a draft from generate_image would be
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  mkdirSync(join(workspaceDir, "images"), { recursive: true });
+  writeFileSync(join(workspaceDir, "images", "img-1.png"), png);
+  writeFileSync(join(workspaceDir, "images", "clip.mp4"), Buffer.from("not really a video"));
+
+  result = await call2("noodle_post", { content: "x", poll: { question: "Tea?", options: ["only one"] } });
+  assert.equal(result.ok, false, "a poll needs two options");
+  result = await call2("noodle_post", { content: "x", image: "images/clip.mp4" });
+  assert.equal(result.ok, false);
+  assert.match(result.text, /pictures only/, "Noodle has no video");
+  result = await call2("noodle_post", {
+    content: "Settle this for me",
+    poll: { question: "Tea or coffee?", options: ["Tea", "Coffee"] },
+    image: "images/img-1.png",
+  });
+  assert.ok(result.ok, result.text);
+  const stagedPost = queue2.splice(0);
+  const staged = await applyReagentNoodleActions(db, stagedPost);
+  assert.equal(staged.length, 1);
+  const pollPost = (await noodle.getPostById(staged[0]!.id))!;
+  assert.ok(pollPost.imageUrl?.startsWith("/api/characters/c-mira/gallery/file/"), "the picture is in her gallery");
+  assert.match((await call2("read_noodle_post", { post: pollPost.id })).text, /Poll: Tea or coffee\? — Tea \/ Coffee/);
+
+  // the user's own poll: Mira votes once
+  const userPoll = await noodle.createPost({
+    authorAccountId: persona.id,
+    content: "Which one?",
+    metadata: {
+      poll: {
+        question: "Pizza or pasta?",
+        options: [
+          { id: "option-1", label: "Pizza" },
+          { id: "option-2", label: "Pasta" },
+        ],
+      },
+    },
+  });
+  assert.ok(userPoll);
+  assert.equal((await call2("noodle_vote", { post: userPoll.id, option: "Sushi" })).ok, false);
+  assert.equal((await call2("noodle_vote", { post: userPost.id, option: "1" })).ok, false, "no poll there");
+  assert.ok((await call2("noodle_vote", { post: userPoll.id, option: "pasta" })).ok);
+  const voteRefs = await applyReagentNoodleActions(db, queue2.splice(0));
+  assert.equal(
+    (await noodle.listInteractions([userPoll.id])).find((entry) => entry.type === "vote")?.content,
+    "option-2",
+  );
+  assert.equal((await call2("noodle_vote", { post: userPoll.id, option: "1" })).ok, false, "one vote per poll");
+
+  // repost, follow, profile
+  assert.ok((await call2("noodle_repost", { post: userPost.id })).ok);
+  assert.ok((await call2("noodle_follow", { who: "Sam" })).ok, "anyone can be followed, the user too");
+  assert.equal((await call2("noodle_follow", { who: "Nobody Real" })).ok, false);
+  assert.equal((await call2("noodle_follow", { who: "Mira" })).ok, false, "not herself");
+  assert.ok((await call2("noodle_set_profile", { bio: "Runs a bike shop. Tea first.", location: "Leeds" })).ok);
+  const moreRefs = await applyReagentNoodleActions(db, queue2.splice(0));
+  assert.deepEqual(
+    moreRefs.map((ref) => ref.kind),
+    ["interaction", "follow"],
+  );
+  const miraNow = (await noodle.getAccountById(mira.id))!;
+  assert.deepEqual(miraNow.settings.social.followingAccountIds, [persona.id]);
+  assert.equal(miraNow.bio, "Runs a bike shop. Tea first.");
+  assert.equal(miraNow.settings.profile.location, "Leeds");
+  assert.equal((await call2("noodle_follow", { who: "Sam" })).ok, false, "already following");
+  const profile = (await call2("noodle_profile", { who: "Sam" })).text;
+  assert.match(profile, /Followed by 1: Mira/);
+  assert.match((await call2("noodle_profile", {})).text, /Follows 1: Sam/);
+  assert.match((await call2("noodle_notifications", {})).text, /Mira \(@.*(voted in|reposted)/);
+
+  // editing and deleting: their own things only
+  assert.equal((await call2("noodle_edit", { post: userPost.id, content: "hijack" })).ok, false);
+  assert.equal((await call2("noodle_delete", { post: userPost.id })).ok, false);
+  assert.ok((await call2("noodle_edit", { post: pollPost.id, content: "Settle this for me, please" })).ok);
+  assert.ok((await call2("noodle_delete", { post: userPost.id, undo: "repost" })).ok);
+  await applyReagentNoodleActions(db, queue2.splice(0));
+  assert.equal((await noodle.getPostById(pollPost.id))!.content, "Settle this for me, please");
+  assert.equal(
+    (await noodle.listInteractions([userPost.id])).some((entry) => entry.type === "repost"),
+    false,
+  );
+  assert.ok((await call2("noodle_delete", { post: pollPost.id })).ok);
+  await applyReagentNoodleActions(db, queue2.splice(0));
+  assert.equal(await noodle.getPostById(pollPost.id), null);
+
+  // a regenerate takes back votes and follows with the rest
+  await retractReagentNoodle(db, [...voteRefs, ...moreRefs]);
+  assert.equal((await noodle.listInteractions([userPoll.id])).length, 0);
+  assert.deepEqual((await noodle.getAccountById(mira.id))!.settings.social.followingAccountIds ?? [], []);
+
   // a regenerate takes it all back, leaving the user's own post and the digests of what remains
   await retractReagentNoodle(db, refs);
   const after = await noodle.listPosts();
-  assert.deepEqual(
-    after.map((post) => post.id),
-    [userPost.id],
-  );
+  assert.deepEqual(after.map((post) => post.id).sort(), [userPost.id, userPoll.id].sort());
   assert.equal((await noodle.listInteractions([userPost.id])).length, 0);
   assert.equal((await noodle.listDigests()).length, 0);
   await retractReagentNoodle(db, refs); // taking back twice is harmless
