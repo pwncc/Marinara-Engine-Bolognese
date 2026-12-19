@@ -1020,12 +1020,14 @@ export class WorkspaceCommands {
       throw new Error("aborted");
     }
     const stagedLines = await this.revertAndStageSensitiveAftermath(sensitiveSnapshot);
+    const isolationNote =
+      sandboxed.backend === "windows-unsandboxed"
+        ? "no isolation: network open, writes not confined to the workspace"
+        : "network denied; writes confined to workspace";
     const output = compactOutput(
       [
         `Command: ${engineLineText(command)}`,
-        sandboxed.backend === "windows-unsandboxed"
-          ? "Sandbox: none (Windows cmd; the network is open and writes are not confined to the workspace)"
-          : `Sandbox: ${sandboxed.backend} (network denied; writes confined to workspace)`,
+        `Sandbox: ${sandboxed.backend} (${isolationNote})`,
         // Engine region: staged lines sit BEFORE the stdout/stderr markers,
         // where script text cannot reach - isStagedSensitiveMutation keys on
         // exactly this placement.
