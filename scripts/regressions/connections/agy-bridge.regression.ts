@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   BACKEND_PREAMBLE,
+  FILE_PROMPT,
+  MAX_INLINE_PROMPT,
   MAX_PICTURES,
   buildPrompt,
   decodeImageDataUrl,
@@ -84,6 +86,11 @@ assert.equal(keptNames[0], "image-4.jpg");
 assert.equal((long.match(/an earlier picture, left out/g) ?? []).length, 3);
 assert.match(long, /a picture that could not be passed on/);
 assert.equal(decodeImageDataUrl("data:text/plain;base64,aGk="), null);
+
+// a long chat goes in a file: Windows refuses a command line over about 32,000 characters (spawn ENAMETOOLONG)
+assert.ok(MAX_INLINE_PROMPT + FILE_PROMPT.length < 30_000);
+assert.match(FILE_PROMPT, /@conversation\.md/);
+assert.ok(FILE_PROMPT.startsWith(BACKEND_PREAMBLE), "and the CLI is still told it is only a text backend");
 
 // ── the reply ──
 assert.deepEqual(parseReply("Just talk.\n", tools), { content: "Just talk.", tool_calls: [] });

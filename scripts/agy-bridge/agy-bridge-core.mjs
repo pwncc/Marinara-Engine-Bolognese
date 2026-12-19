@@ -58,6 +58,12 @@ function toolsBlock(tools) {
   ].join("\n");
 }
 
+/** Longest prompt passed on the command line. Windows allows about 32,000 characters in all; a longer chat goes in a file. */
+export const MAX_INLINE_PROMPT = 20_000;
+
+/** What the CLI is asked on the command line when the conversation itself is in a file. */
+export const FILE_PROMPT = `${BACKEND_PREAMBLE} The conversation is in the file @conversation.md. Open it and read all of it, then write only the next assistant turn.`;
+
 /**
  * One prompt for the whole chat. A picture in it becomes `@image-N.ext`, which the CLI opens from its working folder;
  * `saveImage(name, image)` is called for each one that is kept, so the caller can write the file there.

@@ -19,7 +19,14 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
-import { buildPrompt, parseEnvelope, parseModels, parseReply } from "./agy-bridge-core.mjs";
+import {
+  FILE_PROMPT,
+  MAX_INLINE_PROMPT,
+  buildPrompt,
+  parseEnvelope,
+  parseModels,
+  parseReply,
+} from "./agy-bridge-core.mjs";
 
 const PORT = Number(process.env.AGY_BRIDGE_PORT) || 5002;
 const HOST = process.env.AGY_BRIDGE_HOST || "127.0.0.1";
@@ -76,8 +83,14 @@ async function complete(body, signal) {
   const cwd = mkdtempSync(join(tmpdir(), "agy-bridge-"));
   try {
     const prompt = buildPrompt(body, (name, image) => writeFileSync(join(cwd, name), image.buffer));
+    // The command line has a length limit (Windows: about 32,000 characters), so a long chat goes in a file.
+    let asked = prompt;
+    if (prompt.length > MAX_INLINE_PROMPT) {
+      writeFileSync(join(cwd, "conversation.md"), prompt);
+      asked = FILE_PROMPT;
+    }
     const stdout = await slot(() =>
-      runAgy(["-p", prompt, "--output-format", "json", "--model", model, "--disable-slash-commands"], { cwd, signal }),
+      runAgy(["-p", asked, "--output-format", "json", "--model", model, "--disable-slash-commands"], { cwd, signal }),
     );
     const envelope = parseEnvelope(stdout);
     return { envelope, reply: parseReply(String(envelope.response ?? ""), body.tools), model };
