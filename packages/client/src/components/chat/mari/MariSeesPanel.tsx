@@ -54,6 +54,8 @@ export function MariSeesPanel({
 }: MariSeesPanelProps) {
   const { t: localizeUi } = useTranslation();
   const sandboxAvailable = workspaceStatus?.shellSandbox.available ?? null;
+  // Windows has no OS sandbox; the owner can switch her shell on there anyway, unconfined.
+  const shellUnconfined = workspaceStatus?.shellSandbox.backend === "windows-unsandboxed";
   const renderSeesRow = ({
     key,
     Icon,
@@ -239,20 +241,24 @@ export function MariSeesPanel({
                 })}
                 {renderSeesRow({
                   key: "sandbox",
-                  Icon: sandboxAvailable === false ? ShieldOff : Lock,
+                  Icon: sandboxAvailable === false || shellUnconfined ? ShieldOff : Lock,
                   title: localizeUi(
                     sandboxAvailable === false
                       ? "ui.chat.homeprofessormarichat.sandboxUnavailable"
                       : sandboxAvailable === null
                         ? "ui.chat.homeprofessormarichat.sandboxUnknown"
-                        : "ui.chat.homeprofessormarichat.sandboxAvailable",
+                        : shellUnconfined
+                          ? "ui.chat.homeprofessormarichat.sandboxOpen"
+                          : "ui.chat.homeprofessormarichat.sandboxAvailable",
                   ),
                   meta:
                     sandboxAvailable === null
                       ? undefined
                       : localizeUi(
                           sandboxAvailable
-                            ? "ui.chat.homeprofessormarichat.awareOfSandboxOn"
+                            ? shellUnconfined
+                              ? "ui.chat.homeprofessormarichat.awareOfSandboxOpen"
+                              : "ui.chat.homeprofessormarichat.awareOfSandboxOn"
                             : "ui.chat.homeprofessormarichat.awareOfSandboxOff",
                         ),
                 })}

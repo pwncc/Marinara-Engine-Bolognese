@@ -1023,7 +1023,9 @@ export class WorkspaceCommands {
     const output = compactOutput(
       [
         `Command: ${engineLineText(command)}`,
-        `Sandbox: ${sandboxed.backend} (network denied; writes confined to workspace)`,
+        sandboxed.backend === "windows-unsandboxed"
+          ? "Sandbox: none (Windows cmd; the network is open and writes are not confined to the workspace)"
+          : `Sandbox: ${sandboxed.backend} (network denied; writes confined to workspace)`,
         // Engine region: staged lines sit BEFORE the stdout/stderr markers,
         // where script text cannot reach - isStagedSensitiveMutation keys on
         // exactly this placement.

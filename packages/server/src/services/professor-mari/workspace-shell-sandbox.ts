@@ -21,7 +21,8 @@ import { getDataDir, getFileStorageDir } from "../../config/runtime-config.js";
 import { logger } from "../../lib/logger.js";
 
 export type WorkspaceShellSandboxBackend = "macos-seatbelt" | "linux-bubblewrap";
-export type WorkspaceProcessIsolationBackend = WorkspaceShellSandboxBackend | "node-permission-opt-in";
+export type WorkspaceProcessIsolationBackend =
+  WorkspaceShellSandboxBackend | "node-permission-opt-in" | "windows-unsandboxed";
 
 export type WorkspaceShellSandboxStatus =
   { available: true; backend: WorkspaceShellSandboxBackend } | { available: false; backend: null; reason: string };
@@ -87,6 +88,33 @@ export function sanitizeWorkspaceShellEnv(source: NodeJS.ProcessEnv): NodeJS.Pro
 function findBubblewrap() {
   const status = getBubblewrapRuntimeStatus();
   return status.available ? status.executable : undefined;
+}
+
+/**
+ * Fork: Windows has no OS sandbox to confine a shell with, so Professor Mari's shell is off there unless the owner
+ * turns this on. It then runs her commands in cmd.exe with no isolation: the network is open, and writes reach
+ * anything the server's user can write. What still applies is the engine's own checks before the run (package
+ * installs, protected data paths, supply-chain files) and its scan after it, which reverts and stages sensitive
+ * file changes. Only for a machine whose owner trusts the model they point her at.
+ */
+export const MARI_UNSANDBOXED_SHELL_ENV = "MARI_ALLOW_UNSANDBOXED_SHELL";
+
+export function unsandboxedWindowsShellAllowed(): boolean {
+  if (process.platform !== "win32") return false;
+  const value = process.env[MARI_UNSANDBOXED_SHELL_ENV]?.trim().toLowerCase();
+  return value === "1" || value === "true" || value === "yes" || value === "on";
+}
+
+/** What the shell can do on this machine, for the workspace status: the sandbox, else the opted-in Windows shell. */
+export function getWorkspaceShellStatus(): {
+  available: boolean;
+  backend: WorkspaceShellSandboxBackend | "windows-unsandboxed" | null;
+  reason?: string;
+} {
+  const sandbox = getWorkspaceShellSandboxStatus();
+  if (sandbox.available) return sandbox;
+  if (unsandboxedWindowsShellAllowed()) return { available: true, backend: "windows-unsandboxed" };
+  return sandbox;
 }
 
 export function getWorkspaceShellSandboxStatus(): WorkspaceShellSandboxStatus {
@@ -1141,7 +1169,49 @@ export function killSandboxedProcessTree(child: Pick<ChildProcess, "pid" | "kill
   child.kill(signal);
 }
 
+/** Windows variables a cmd.exe child cannot start without; everything else the server holds stays out. */
+const WINDOWS_SHELL_ENV_KEYS = [
+  "SystemRoot",
+  "SYSTEMDRIVE",
+  "windir",
+  "ComSpec",
+  "PATHEXT",
+  "ProgramFiles",
+  "ProgramData",
+];
+
+async function spawnWindowsUnsandboxedShell(input: SpawnWorkspaceShellInput): Promise<WorkspaceSandboxedShell> {
+  const workspaceRoot = resolve(input.workspaceRoot);
+  const temp = await mkdtemp(join(tmpdir(), "marinara-mari-shell-"));
+  const env: NodeJS.ProcessEnv = { ...sanitizeWorkspaceShellEnv(input.env), TEMP: temp, TMP: temp };
+  // Windows names these in any case; the lookup has to as well.
+  for (const key of WINDOWS_SHELL_ENV_KEYS) {
+    const found = Object.keys(input.env).find((name) => name.toLowerCase() === key.toLowerCase());
+    if (found && input.env[found] !== undefined) env[found] = input.env[found];
+  }
+  const pathKey = Object.keys(input.env).find((name) => name.toLowerCase() === "path");
+  if (pathKey && input.env[pathKey] !== undefined) env[pathKey] = input.env[pathKey];
+  logger.warn("[mari] Running a shell command without an OS sandbox because %s=true.", MARI_UNSANDBOXED_SHELL_ENV);
+  const child = spawn(env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", input.command], {
+    cwd: workspaceRoot,
+    env,
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  child.stdin?.end();
+  return {
+    backend: "windows-unsandboxed",
+    child,
+    cleanup: async () => {
+      await rm(temp, { recursive: true, force: true }).catch(() => undefined);
+    },
+  };
+}
+
 export async function spawnWorkspaceSandboxedShell(input: SpawnWorkspaceShellInput): Promise<WorkspaceSandboxedShell> {
+  if (!getWorkspaceShellSandboxStatus().available && unsandboxedWindowsShellAllowed() && !input.codeCheck) {
+    return spawnWindowsUnsandboxedShell(input);
+  }
   try {
     const sandboxed = await spawnWorkspaceSandboxedProcess({
       executable: "/bin/bash",

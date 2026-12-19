@@ -142,7 +142,7 @@ import { isMariReviewVisibleInChat } from "./mari-session.js";
 import { createAppSettingsStorage } from "../storage/app-settings.storage.js";
 import { getProfessorMariWorkspaceSkillsService } from "./workspace-skills.service.js";
 import { sidecarModelService } from "../sidecar/sidecar-model.service.js";
-import { getWorkspaceShellSandboxStatus } from "./workspace-shell-sandbox.js";
+import { getWorkspaceShellStatus } from "./workspace-shell-sandbox.js";
 import { isLocalInferenceBaseUrl } from "../../middleware/ip-allowlist.js";
 import {
   BUILD_OUTPUT_WRITE_REFUSAL,
@@ -3819,7 +3819,7 @@ export class ProfessorMariWorkspaceService {
       workspace: this.commands.workspaceRoot,
       dataDir: DATA_DIR,
       tools: WORKSPACE_TOOLS,
-      shellSandbox: getWorkspaceShellSandboxStatus(),
+      shellSandbox: getWorkspaceShellStatus(),
       dbAccess: "server-managed",
       connection: connectionSummary(connection),
       skills: skillsResponse.skills.map(({ content: _content, ...summary }) => summary),
