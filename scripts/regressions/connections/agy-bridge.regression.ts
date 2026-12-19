@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   BACKEND_PREAMBLE,
+  MAX_PICTURES,
   buildPrompt,
+  decodeImageDataUrl,
   parseEnvelope,
   parseModels,
   parseReply,
@@ -25,29 +27,35 @@ const tools = [
 ];
 
 // ── the prompt ──
-const prompt = buildPrompt({
-  messages: [
-    { role: "system", content: "You are Mari." },
-    {
-      role: "user",
-      content: [
-        { type: "text", text: "Open notes.txt" },
-        { type: "image_url", image_url: { url: "data:..." } },
-      ],
-    },
-    {
-      role: "assistant",
-      content: "",
-      tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: '{"path":"notes.txt"}' } }],
-    },
-    { role: "tool", name: "read", tool_call_id: "c1", content: "hello" },
-  ],
-  tools,
-});
+const saved: Array<{ name: string; ext: string; bytes: number }> = [];
+const prompt = buildPrompt(
+  {
+    messages: [
+      { role: "system", content: "You are Mari." },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Open notes.txt" },
+          { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } },
+        ],
+      },
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: '{"path":"notes.txt"}' } }],
+      },
+      { role: "tool", name: "read", tool_call_id: "c1", content: "hello" },
+    ],
+    tools,
+  },
+  (name, image) => saved.push({ name, ext: image.ext, bytes: image.buffer.length }),
+);
+assert.deepEqual(saved, [{ name: "image-1.png", ext: "png", bytes: 8 }], "the picture goes to a file the CLI can open");
+assert.match(prompt, /\[picture: @image-1\.png\]/);
 assert.ok(prompt.startsWith(BACKEND_PREAMBLE), "the CLI is told it is only a text backend");
 assert.match(prompt, /\[SYSTEM\]\nYou are Mari\./);
 assert.match(prompt, /\[USER\]\nOpen notes\.txt\n/);
-assert.ok(!prompt.includes("data:"), "pictures are left out");
+assert.ok(!prompt.includes("data:"), "and its bytes are not in the prompt");
 assert.match(
   prompt,
   /\{"tool_calls":\[\{"name":"read","arguments":\{"path":"notes\.txt"\}\}\]\}/,
@@ -60,6 +68,22 @@ assert.ok(
   !buildPrompt({ messages: [{ role: "user", content: "hi" }] }).includes("TOOLS AVAILABLE"),
   "no tools, no tool text",
 );
+
+// only the newest pictures go along, and a web address cannot be passed on
+const many = Array.from({ length: MAX_PICTURES + 2 }, () => ({
+  role: "user",
+  content: [{ type: "image_url", image_url: "data:image/jpeg;base64,/9j/" }],
+}));
+const keptNames: string[] = [];
+const long = buildPrompt(
+  { messages: [...many, { role: "user", content: [{ type: "image_url", image_url: { url: "https://x/y.png" } }] }] },
+  (name) => keptNames.push(name),
+);
+assert.equal(keptNames.length, MAX_PICTURES - 1, "the last eight, one of which was a web address");
+assert.equal(keptNames[0], "image-4.jpg");
+assert.equal((long.match(/an earlier picture, left out/g) ?? []).length, 3);
+assert.match(long, /a picture that could not be passed on/);
+assert.equal(decodeImageDataUrl("data:text/plain;base64,aGk="), null);
 
 // ── the reply ──
 assert.deepEqual(parseReply("Just talk.\n", tools), { content: "Just talk.", tool_calls: [] });

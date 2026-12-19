@@ -14,7 +14,9 @@ How it behaves:
 - Every request becomes one prompt for a fresh CLI conversation in an empty folder; the CLI is told not to use its
   own tools. Calls cost about 12k input tokens of the CLI's own instructions on top of the chat, and take a few seconds.
 - Tools work: they are described to the model as text, and a reply that is the agreed JSON becomes `tool_calls`.
-- Text only. Pictures in a chat are dropped. Temperature and other sampling settings do not reach the CLI.
+- Pictures work: each one is saved into the call's folder and shown to the CLI by name, the last 8 in a chat (earlier
+  ones are left out). Only pictures sent inline are passed on, not web addresses. Temperature and other sampling
+  settings do not reach the CLI.
 - Saved CLI conversations pile up under `~/.gemini/antigravity-cli`; `agy conversations clean` removes old ones.
 - Settings: `AGY_BIN`, `AGY_BRIDGE_PORT`, `AGY_BRIDGE_HOST`, `AGY_BRIDGE_CONCURRENCY` (2), `AGY_BRIDGE_TIMEOUT_SEC` (300).
 

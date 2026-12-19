@@ -8,14 +8,14 @@
 //
 // Needs `agy` installed and signed in once (run `agy` and log in). Google's Antigravity terms allow wrapping the
 // unmodified CLI in headless mode; they do not allow reusing its tokens elsewhere, and this never touches them.
-// Text only: pictures in a chat are dropped. Each call starts a fresh CLI conversation in an empty folder.
+// Pictures in a chat are passed on (the last 8). Each call starts a fresh CLI conversation in an empty folder.
 //
 // Environment: AGY_BIN (path to agy), AGY_BRIDGE_PORT (5002), AGY_BRIDGE_HOST (127.0.0.1), AGY_BRIDGE_CONCURRENCY (2),
 // AGY_BRIDGE_TIMEOUT_SEC (300).
 
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
@@ -73,9 +73,9 @@ async function slot(task) {
 
 async function complete(body, signal) {
   const model = typeof body.model === "string" && body.model.trim() ? body.model.trim() : "gemini-4-hydrogen-medium";
-  const prompt = buildPrompt(body);
   const cwd = mkdtempSync(join(tmpdir(), "agy-bridge-"));
   try {
+    const prompt = buildPrompt(body, (name, image) => writeFileSync(join(cwd, name), image.buffer));
     const stdout = await slot(() =>
       runAgy(["-p", prompt, "--output-format", "json", "--model", model, "--disable-slash-commands"], { cwd, signal }),
     );
