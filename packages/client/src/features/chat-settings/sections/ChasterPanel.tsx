@@ -24,7 +24,7 @@ function timeLeft(lock: ChasterLockSummary) {
   return days > 0 ? `${days}d ${hours}h` : `${hours}h ${minutes % 60}m`;
 }
 
-/** The saved Chaster accounts, their locks, and the user's own unlock buttons. Shown when the Chaster tools are on. */
+/** The saved Chaster accounts and their locks. Shown when the Chaster tools are on. */
 export function ChasterPanel() {
   const { t } = useUiTranslation();
   const qc = useQueryClient();
@@ -60,39 +60,8 @@ export function ChasterPanel() {
     onSuccess: refresh,
     onError: failed,
   });
-  const release = useMutation({
-    mutationFn: (input: { lockId: string; accountId: string; emergency: boolean }) =>
-      api.post(`/chaster/locks/${input.lockId}/release`, { accountId: input.accountId, emergency: input.emergency }),
-    onSuccess: () => {
-      toast.success(t("ui.chat.chaster.released"));
-      void refresh();
-    },
-    onError: failed,
-  });
-
-  const lockRow = (entry: ChasterOverviewEntry, lock: ChasterLockSummary) => {
-    const emergency = lock.role === "wearer" && !lock.canBeUnlocked;
-    if (emergency && !lock.emergencyUnlockEnabled) return lockText(lock, null);
-    return lockText(
-      lock,
-      <button
-        type="button"
-        className={`${BUTTON_CLASS} text-[var(--destructive)]`}
-        disabled={release.isPending}
-        onClick={() => {
-          const question = t(emergency ? "ui.chat.chaster.confirmEmergency" : "ui.chat.chaster.confirmUnlock", {
-            title: lock.title || lock.id,
-          });
-          if (window.confirm(question)) release.mutate({ lockId: lock.id, accountId: entry.account.id, emergency });
-        }}
-      >
-        {t(emergency ? "ui.chat.chaster.emergencyUnlock" : "ui.chat.chaster.unlockNow")}
-      </button>,
-    );
-  };
-
-  const lockText = (lock: ChasterLockSummary, action: React.ReactNode) => (
-    <li key={`${lock.role}-${lock.id}`} className="flex items-center justify-between gap-2 text-[0.6875rem]">
+  const lockText = (lock: ChasterLockSummary) => (
+    <li key={`${lock.role}-${lock.id}`} className="text-[0.6875rem]">
       <span className="min-w-0">
         <span className="text-[var(--foreground)]">
           {t(lock.role === "keyholder" ? "ui.chat.chaster.keeps" : "ui.chat.chaster.wears", {
@@ -110,7 +79,6 @@ export function ChasterPanel() {
             .join(" · ")}
         </span>
       </span>
-      {action}
     </li>
   );
 
@@ -152,7 +120,7 @@ export function ChasterPanel() {
           </div>
           {entry.error && <p className="text-[0.6875rem] text-[var(--destructive)]">{entry.error}</p>}
           <ul className="space-y-1">
-            {[...entry.keeping, ...entry.wearing].map((lock) => lockRow(entry, lock))}
+            {[...entry.keeping, ...entry.wearing].map(lockText)}
             {!entry.error && entry.keeping.length + entry.wearing.length === 0 && (
               <li className="text-[0.625rem] text-[var(--muted-foreground)]">{t("ui.chat.chaster.noLocks")}</li>
             )}
