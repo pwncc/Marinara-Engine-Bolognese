@@ -58,6 +58,7 @@ export * from "./types/spatial-context.js";
 export * from "./types/capability-runtime.js";
 export * from "./types/world.js";
 export * from "./types/reagent.js";
+export * from "./types/chaster.js";
 export * from "./types/generation-integration.js";
 export * from "./types/localization.js";
 export * from "./types/personal-extension.js";

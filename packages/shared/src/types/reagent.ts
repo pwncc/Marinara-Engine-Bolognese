@@ -26,6 +26,7 @@ export const REAGENT_TOOL_FAMILIES = [
   "web",
   "shell",
   "noodle",
+  "chaster",
   "images",
 ] as const;
 
@@ -72,6 +73,7 @@ export const DEFAULT_REAGENT_SETTINGS: ReagentSettings = {
     web: true,
     shell: false,
     noodle: false,
+    chaster: false,
     images: false,
   },
   shellPolicy: "ask",

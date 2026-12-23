@@ -41,6 +41,7 @@ import {
 } from "../services/image/avatar-file-lifecycle.js";
 import { removeAvatarOwnersOfType } from "../services/avatars/storage.js";
 import { TRIPO_API_KEY_SETTING } from "../services/avatars/generation/tripo-key.js";
+import { CHASTER_ACCOUNTS_SETTING } from "../services/chaster/chaster-api.js";
 import { LOREBOOK_ITEM_SCOPES } from "../services/storage/library-folders.storage.js";
 
 type ExpungeScope =
@@ -481,6 +482,10 @@ export async function adminRoutes(app: FastifyInstance) {
       // The Tripo API key was a connection until it moved to the 3D Avatars page, so it is cleared here too.
       await runDelete("app_settings", () =>
         db.delete(schema.appSettings).where(eq(schema.appSettings.key, TRIPO_API_KEY_SETTING)).run(),
+      );
+      // Chaster tokens are keys like any connection's.
+      await runDelete("app_settings", () =>
+        db.delete(schema.appSettings).where(eq(schema.appSettings.key, CHASTER_ACCOUNTS_SETTING)).run(),
       );
       await checkpoint();
     }

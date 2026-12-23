@@ -15,6 +15,7 @@ import { SettingsSwitch } from "../../../components/panels/settings/SettingContr
 import { Modal } from "../../../components/ui/Modal";
 import { useReagentWorkspace, useUpdateReagentFile } from "../../../hooks/use-reagent";
 import { ChatSettingsSection } from "../ChatSettingsSection";
+import { ChasterPanel } from "./ChasterPanel";
 
 const FAMILIES: Array<{ id: ReagentToolFamily; labelKey: string; descriptionKey: string }> = [
   { id: "files", labelKey: "ui.chat.reagent.family.files", descriptionKey: "ui.chat.reagent.family.filesDescription" },
@@ -79,6 +80,11 @@ const FAMILIES: Array<{ id: ReagentToolFamily; labelKey: string; descriptionKey:
     id: "noodle",
     labelKey: "ui.chat.reagent.family.noodle",
     descriptionKey: "ui.chat.reagent.family.noodleDescription",
+  },
+  {
+    id: "chaster",
+    labelKey: "ui.chat.reagent.family.chaster",
+    descriptionKey: "ui.chat.reagent.family.chasterDescription",
   },
   { id: "web", labelKey: "ui.chat.reagent.family.web", descriptionKey: "ui.chat.reagent.family.webDescription" },
   {
@@ -289,6 +295,8 @@ export function ReagentSection({ chatId, settings, questions, provider, onChange
                 />
               </label>
             </div>
+
+            {settings.tools.chaster && <ChasterPanel />}
 
             {settings.tools.shell && (
               <div className="space-y-1.5 rounded-lg bg-[var(--background)]/45 p-2 ring-1 ring-[var(--border)]">

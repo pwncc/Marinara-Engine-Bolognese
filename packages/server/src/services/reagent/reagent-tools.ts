@@ -57,6 +57,7 @@ import {
   type ReagentNoodleAction,
   type ReagentNoodleLimit,
 } from "./reagent-noodle.js";
+import { CHASTER_PROMPT_LINE, CHASTER_TOOLS, type ReagentChasterTools } from "./reagent-chaster.js";
 import { judgeCommand, runShellCommand } from "./reagent-shell.js";
 import {
   SHOW_LEVEL_NOTES,
@@ -141,6 +142,8 @@ export interface ReagentExecutorDeps {
   onRosterRemove: (reference: string) => void;
   /** Present when the images family is on and the chat can draw. */
   images?: ReagentImageTools;
+  /** Present when the chaster family is on. */
+  chaster?: ReagentChasterTools;
   /** A Noodle post, reply or like a character made; the route puts it on Noodle when the reply is saved. */
   onNoodleAction?: (action: ReagentNoodleAction) => void;
   /** set_scene fields, applied to the World State tracker once the reply is saved. */
@@ -895,6 +898,7 @@ const FAMILY_TOOLS: Record<ReagentToolFamily, LLMToolDefinition[]> = {
   web: WEB_TOOLS,
   shell: SHELL_TOOLS,
   noodle: NOODLE_TOOLS,
+  chaster: CHASTER_TOOLS,
   images: IMAGES_TOOLS,
 };
 
@@ -1296,6 +1300,8 @@ export function buildReagentPromptBlock(input: {
   recentReplies?: string[];
   /** A regenerate: the versions of this reply that already exist, oldest first. */
   earlierVersions?: string[];
+  /** The connected Chaster accounts and their locks right now, as prompt lines. */
+  chasterNow?: string | null;
   /** Who answers in this reply. With `roll`, each gets a slant drawn for the reply. */
   speakers?: string[];
   roll?: Roll;
@@ -1372,6 +1378,14 @@ export function buildReagentPromptBlock(input: {
   if (input.settings.tools.noodle) {
     lines.push(
       "Noodle: the characters and the user share a social network, and you have the whole app for any of this chat's characters who were invited to it: noodle_feed, read_noodle_post, noodle_profile and noodle_notifications to look; noodle_post (text, a picture from your workspace, a poll, a quote), noodle_reply, noodle_like, noodle_repost, noodle_vote, noodle_follow, noodle_edit, noodle_delete and noodle_set_profile to act. A character knows only what they would have seen: someone who has not opened the app has not seen the feed. Acting on it is a character's own choice, rare and ordinary, the way people really use it (a quick post, a like in passing, a reply to a friend), never a recap of the scene and never because the scene needs a beat. Never for the user. Posts, comments, likes, reposts, votes and follows go out when this reply is saved and are taken back if it is regenerated. The reply itself never mentions Noodle tools.",
+    );
+  }
+  if (input.settings.tools.chaster) {
+    lines.push(CHASTER_PROMPT_LINE);
+    lines.push(
+      input.chasterNow
+        ? `### Chaster right now\n${input.chasterNow}`
+        : "### Chaster right now\nNo Chaster account is connected yet; the user adds one in this chat's REagent settings.",
     );
   }
   if (input.settings.tools.images) {
@@ -3110,6 +3124,17 @@ ${clip(content)}`),
     list_images: imageTool("list"),
     send_image: imageTool("send"),
     ask_user: askUserTool,
+    ...Object.fromEntries(
+      CHASTER_TOOLS.map((tool) => [
+        tool.function.name,
+        async (args: Record<string, unknown>): Promise<ReagentToolOutcome> => {
+          const run = deps.chaster?.[tool.function.name];
+          if (!run) throw new Error("Chaster is not available in this chat.");
+          const outcome = await run(args);
+          return { result: ok(clip(outcome.text)), media: outcome.media ?? [] };
+        },
+      ]),
+    ),
     noodle_feed: noodleFeedTool,
     read_noodle_post: readNoodlePostTool,
     noodle_profile: noodleProfileTool,

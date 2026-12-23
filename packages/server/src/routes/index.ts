@@ -79,6 +79,7 @@ import { professorMariWorkspaceRoutes } from "./professor-mari-workspace.routes.
 import { noodleRoutes } from "./noodle.routes.js";
 import { worldRoutes } from "./world.routes.js";
 import { reagentRoutes } from "./reagent.routes.js";
+import { chasterRoutes } from "./chaster.routes.js";
 import { professorMariQuickRoutes } from "./professor-mari-quick.routes.js";
 import { capabilityPackagesRoutes } from "./capability-packages.routes.js";
 import { customAgentRepositoriesRoutes } from "./custom-agent-repositories.routes.js";
@@ -204,6 +205,7 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(noodleRoutes, { prefix: "/api/noodle" });
   await app.register(worldRoutes, { prefix: "/api/world" });
   await app.register(reagentRoutes, { prefix: "/api/reagent" });
+  await app.register(chasterRoutes, { prefix: "/api/chaster" });
   await app.register(professorMariQuickRoutes, { prefix: "/api/professor-mari/quick" });
   await app.register(capabilityPackagesRoutes, { prefix: "/api/capability-packages" });
   await app.register(customAgentRepositoriesRoutes, { prefix: "/api/custom-agent-repositories" });

@@ -54,6 +54,7 @@ import { createAppSettingsStorage } from "../services/storage/app-settings.stora
 import { linkConnectionAccounts, withoutUsageKeyTokens } from "../services/storage/connection-accounts.storage.js";
 import { loadFeatureSettings } from "../services/features/feature-settings.js";
 import { TRIPO_API_KEY_SETTING } from "../services/avatars/generation/tripo-key.js";
+import { CHASTER_ACCOUNTS_SETTING } from "../services/chaster/chaster-api.js";
 import { CUSTOM_AGENT_IMPORTS_SETTINGS_KEY } from "../services/agents/custom-agent-import-policy.service.js";
 import { EXTERNAL_EXTENSIONS_SETTINGS_KEY } from "../services/extensions/personal-extension-policy.service.js";
 import {
@@ -737,6 +738,7 @@ const PROFILE_LOCAL_DESTINATION_ROWS: Record<string, { key: string; column: stri
  */
 const PROFILE_INSTALL_ONLY_SETTINGS = new Set<string>([
   TRIPO_API_KEY_SETTING,
+  CHASTER_ACCOUNTS_SETTING,
   PROFILE_IMPORT_UNDO_SETTING,
   PUSH_NOTIFICATION_SETTINGS_KEY,
   MARI_PERMISSIONS_MODE_SETTINGS_KEY,

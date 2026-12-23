@@ -899,6 +899,8 @@ import {
   retractReagentNoodle,
   type ReagentNoodleAction,
 } from "../services/reagent/reagent-noodle.js";
+import { createReagentChasterTools, describeChasterNow } from "../services/reagent/reagent-chaster.js";
+import { chasterOverview } from "../services/chaster/chaster-api.js";
 import { normalizeContextInjections } from "./generate/agent-normalizers.js";
 import {
   buildGenerationPromptPresetCandidates,
@@ -10056,6 +10058,9 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
                 onRosterRemove: (reference) => reagentRemovedCharacters.push(reference),
                 onScenePatch: (patch) => Object.assign(reagentScenePatch, patch),
                 onNoodleAction: (action) => reagentNoodleActions.push(action),
+                chaster: effectiveReagentSettings.tools.chaster
+                  ? createReagentChasterTools({ db: app.db, signal: generationSignal })
+                  : undefined,
                 images: effectiveReagentSettings.tools.images
                   ? createReagentImageTools({
                       db: app.db,
@@ -10099,6 +10104,9 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
                 workspaceDir,
                 ...(await readReagentPromptState(workspaceDir)),
                 toolNames: [...reagentNames],
+                chasterNow: effectiveReagentSettings.tools.chaster
+                  ? describeChasterNow(await chasterOverview(app.db, generationSignal))
+                  : null,
                 trackerCharacters: reagentTracker,
                 scene: reagentScene,
                 questions: readReagentQuestions(chatMeta),
