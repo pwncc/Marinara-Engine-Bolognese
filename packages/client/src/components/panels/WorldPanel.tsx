@@ -942,13 +942,13 @@ function CityView() {
           onChange={(e) => setNewPlaceName(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && void addPlace()}
           placeholder={localizeUi("ui.panels.cityview.newPlaceName")}
-          className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-[var(--muted-foreground)]"
+          className="min-w-0 flex-1 bg-transparent text-xs outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] placeholder:text-[var(--muted-foreground)]"
         />
         <input
           value={newPlaceKind}
           onChange={(e) => setNewPlaceKind(e.target.value)}
           placeholder={localizeUi("ui.panels.cityview.kind")}
-          className="w-16 bg-transparent text-xs outline-none placeholder:text-[var(--muted-foreground)]"
+          className="w-16 bg-transparent text-xs outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] placeholder:text-[var(--muted-foreground)]"
         />
         <button
           type="button"

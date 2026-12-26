@@ -1,6 +1,6 @@
 import type { NoodleAccount, NoodlerSourceSnapshot, NoodlerSourceStatus } from "@marinara-engine/shared";
 import type { DB } from "../../db/connection.js";
-import { createCharactersStorage } from "../storage/characters.storage.js";
+import { createCharactersStorage, flatPersonaRow } from "../storage/characters.storage.js";
 
 function record(value: unknown): Record<string, unknown> {
   if (typeof value === "string") {
@@ -39,8 +39,9 @@ export async function resolveNoodlerSourceSnapshot(
     };
   }
   if (publicAccount.kind === "persona") {
-    const source = await characters.getPersona(publicAccount.entityId);
-    if (!source) return null;
+    const card = await characters.getPersona(publicAccount.entityId);
+    if (!card) return null;
+    const source = flatPersonaRow(card);
     return {
       publicDisplayName: publicAccount.displayName,
       publicHandle: publicAccount.handle,

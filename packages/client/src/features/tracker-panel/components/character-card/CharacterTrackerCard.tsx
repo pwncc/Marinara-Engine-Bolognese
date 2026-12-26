@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Eye, Hand, HeartPulse, Maximize2, MessageSquareQuote, NotebookPen, Shirt, Thermometer, X } from "lucide-react";
+import { Eye, HeartPulse, Maximize2, Shirt, X } from "lucide-react";
 import {
   characterCustomFieldTrackerLockKey,
   characterStatTrackerLockKey,
@@ -16,6 +16,7 @@ import type { TrackerPanelSizeProfile, TrackerStatDisplayMode } from "../../../.
 import { cn } from "../../../../lib/utils";
 import type { StatIconLookup } from "../../hooks/use-stat-icons";
 import { trackerEditableText, visibleText } from "../../lib/tracker-display";
+import { withStatusFields } from "../../lib/character-status-fields";
 import {
   makeUniqueCharacterCustomFieldName,
   normalizeCharacterCustomFieldName,
@@ -29,7 +30,7 @@ import {
   TrackerReadabilityVeil,
 } from "../controls/TrackerProfileChrome";
 import { StatList } from "../controls/StatList";
-import { useTrackerFieldLock, useTrackerLockContext } from "../TrackerLockContext";
+import { useCharacterTrackerFieldOn, useTrackerFieldLock, useTrackerLockContext } from "../TrackerLockContext";
 import { CharacterTrackerAvatar } from "./CharacterTrackerAvatar";
 import { COMPACT_CHARACTER_MOOD_EDIT_CLASS, CompactCharacterField } from "./CharacterTrackerField";
 import { useTranslation as useUiTranslation } from "react-i18next";
@@ -150,13 +151,13 @@ function CompactThoughtBubble({
 }
 
 export function CharacterTrackerCard({
-  character,
+  character: source,
   characterPicture,
   profileColors,
   trackerPanelSizeProfile,
   statDisplayMode,
   resolveStatIcon,
-  onUpdate,
+  onUpdate: onUpdateSource,
   onRemove,
   characterIndex,
   deleteMode,
@@ -188,10 +189,27 @@ export function CharacterTrackerCard({
     onUpdateFieldLocks,
     onUpdateHiddenFields,
   } = useTrackerLockContext();
+  // REagent's status is listed with the card's own custom fields.
+  const { character, restore, isStatusField } = withStatusFields(
+    source,
+    {
+      emotionCause: localizeUi("ui.trackerPanel.charactertrackercard.emotionCause"),
+      temperature: localizeUi("ui.trackerPanel.charactertrackercard.temperature"),
+      notes: localizeUi("ui.trackerPanel.charactertrackercard.bodyNotes"),
+    },
+    {
+      hideEmotionCause: isTrackerFieldHidden(
+        hiddenTrackerFields,
+        characterTrackerLockKey(source, characterIndex, "mood"),
+      ),
+    },
+  );
+  const onUpdate = (updated: PresentCharacter) => onUpdateSource(restore(updated));
+  const fieldOn = useCharacterTrackerFieldOn();
   const customFields = Object.entries((character.customFields ?? {}) as Record<string, unknown>).map(
     ([name, value]) => [name, value, trackerEditableText(value)] as const,
   );
-  const characterStats = Array.isArray(character.stats) ? character.stats : [];
+  const characterStats = fieldOn("stats") && Array.isArray(character.stats) ? character.stats : [];
   const scenePortrait =
     typeof character.scenePortraitPath === "string" && character.scenePortraitPath.trim()
       ? character.scenePortraitPath.trim()
@@ -217,29 +235,17 @@ export function CharacterTrackerCard({
       else delete next[key];
       return next;
     });
-    if (nextHidden) onUpdate({ ...character, [field]: field === "mood" ? "" : null });
   };
   const moodHidden = fieldHidden("mood");
   const appearanceHidden = fieldHidden("appearance");
   const outfitHidden = fieldHidden("outfit");
   const thoughtsHidden = fieldHidden("thoughts");
-  const showAppearance = !appearanceHidden || hideMode;
-  const showOutfit = !outfitHidden || hideMode;
-  const showMood = !moodHidden || hideMode;
-  const showThoughts = !thoughtsHidden || hideMode;
-  // Every row carries the standard limbs, empty until something happens to one: only the ones
-  // that say something are listed, and all of them while adding fields.
-  const limbEntries = Object.entries(character.limbs ?? {}).filter(
-    (entry): entry is [string, string] => typeof entry[1] === "string" && (addMode || entry[1].trim() !== ""),
-  );
-  const hasStatusRows = Boolean(character.temperature || character.notes || limbEntries.length || addMode);
-  const hasDetailRows = showMood || showAppearance || showOutfit || hasStatusRows;
-  const saveLimb = (limb: string, value: string) => {
-    const next = { ...(character.limbs ?? {}) };
-    if (value.trim()) next[limb] = value.trim();
-    else delete next[limb];
-    onUpdate({ ...character, limbs: next });
-  };
+  const showAppearance = fieldOn("appearance") && (!appearanceHidden || hideMode);
+  const showOutfit = fieldOn("outfit") && (!outfitHidden || hideMode);
+  const showMood = fieldOn("mood") && (!moodHidden || hideMode);
+  const showThoughts = fieldOn("thoughts") && (!thoughtsHidden || hideMode);
+  const showStats = fieldOn("stats") && (characterStats.length > 0 || addMode);
+  const hasDetailRows = showMood || showAppearance || showOutfit;
   const hasDenseContent = characterStats.length > 0 || customFields.length > 0 || addMode;
   const readableDetailRows = hasDenseContent;
   const readableCustomFields = trackerPanelSizeProfile === "expanded";
@@ -357,7 +363,7 @@ export function CharacterTrackerCard({
           avatarMedia={avatarMedia}
           avatarSize={avatarSize}
           onUploadAvatar={compactAvatarUpload}
-          onSaveEmoji={(emoji) => onUpdate({ ...character, emoji })}
+          onSaveEmoji={fieldOn("emoji") ? (emoji) => onUpdate({ ...character, emoji }) : undefined}
           emojiLocked={isTrackerFieldLocked(fieldLocks, emojiLockKey)}
           lockMode={lockMode}
           onToggleEmojiLock={onToggleFieldLock ? () => onToggleFieldLock(emojiLockKey) : undefined}
@@ -395,17 +401,6 @@ export function CharacterTrackerCard({
               onToggleHidden={() => toggleCharacterFieldHidden("mood")}
             />
           )}
-          {showMood && (character.emotionCause || addMode) && (
-            <CompactCharacterField
-              icon={<MessageSquareQuote size="0.6875rem" />}
-              accessibleLabel="Why"
-              value={character.emotionCause ?? null}
-              placeholder={localizeUi("ui.trackerPanel.charactertrackercard.emotionCause")}
-              onSave={(emotionCause) => onUpdate({ ...character, emotionCause: emotionCause || null })}
-              tone="mood"
-              readable={readableDetailRows}
-            />
-          )}
           {showAppearance && (
             <CompactCharacterField
               icon={<Eye size="0.6875rem" />}
@@ -436,53 +431,10 @@ export function CharacterTrackerCard({
               onToggleHidden={() => toggleCharacterFieldHidden("outfit")}
             />
           )}
-          {(character.temperature || addMode) && (
-            <CompactCharacterField
-              icon={<Thermometer size="0.6875rem" />}
-              accessibleLabel="Temperature"
-              value={character.temperature ?? null}
-              placeholder={localizeUi("ui.trackerPanel.charactertrackercard.temperature")}
-              onSave={(temperature) => onUpdate({ ...character, temperature: temperature || null })}
-              tone="appearance"
-              readable={readableDetailRows}
-            />
-          )}
-          {(character.notes || addMode) && (
-            <CompactCharacterField
-              icon={<NotebookPen size="0.6875rem" />}
-              accessibleLabel="Body notes"
-              value={character.notes ?? null}
-              placeholder={localizeUi("ui.trackerPanel.charactertrackercard.bodyNotes")}
-              onSave={(notes) => onUpdate({ ...character, notes: notes || null })}
-              tone="appearance"
-              readable={readableDetailRows}
-            />
-          )}
-          {limbEntries.map(([limb, value]) => (
-            <CompactCharacterField
-              key={`limb-${limb}`}
-              icon={<Hand size="0.6875rem" />}
-              accessibleLabel={limb}
-              value={value ? `${limb}: ${value}` : ""}
-              placeholder={limb}
-              onSave={(next) => {
-                const trimmed = next.trim();
-                const prefix = `${limb}:`;
-                saveLimb(
-                  limb,
-                  trimmed.toLowerCase().startsWith(prefix.toLowerCase())
-                    ? trimmed.slice(prefix.length).trim()
-                    : trimmed,
-                );
-              }}
-              tone="appearance"
-              readable={readableDetailRows}
-            />
-          ))}
         </div>
       )}
 
-      {(characterStats.length > 0 || addMode) && (
+      {showStats && (
         <div className={CHARACTER_STAT_BLOCK_CLASS}>
           <StatList
             stats={characterStats}
@@ -537,7 +489,7 @@ export function CharacterTrackerCard({
                 )}
                 lockMode={lockMode}
                 onToggleLock={
-                  onToggleFieldLock
+                  onToggleFieldLock && !isStatusField(name)
                     ? () =>
                         onToggleFieldLock(characterCustomFieldTrackerLockKey(character, characterIndex, name, "name"))
                     : undefined
@@ -557,7 +509,7 @@ export function CharacterTrackerCard({
                 )}
                 lockMode={lockMode}
                 onToggleLock={
-                  onToggleFieldLock
+                  onToggleFieldLock && !isStatusField(name)
                     ? () =>
                         onToggleFieldLock(characterCustomFieldTrackerLockKey(character, characterIndex, name, "value"))
                     : undefined

@@ -2,9 +2,9 @@
 // Routes: Noodle Fake Social Media
 // ──────────────────────────────────────────────
 import type { FastifyInstance } from "fastify";
-import { existsSync, readFileSync } from "fs";
-import { basename, dirname, resolve } from "path";
-import { fileURLToPath } from "url";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
   createNoodlePoll,
@@ -35,7 +35,7 @@ import {
   type NoodleSettings,
 } from "@marinara-engine/shared";
 import type { ChatMessage } from "../services/llm/base-provider.js";
-import { createCharactersStorage } from "../services/storage/characters.storage.js";
+import { createCharactersStorage, flatPersonaRow } from "../services/storage/characters.storage.js";
 import { createChatsStorage } from "../services/storage/chats.storage.js";
 import { createConnectionsStorage } from "../services/storage/connections.storage.js";
 import { createGalleryStorage } from "../services/storage/gallery.storage.js";
@@ -48,12 +48,12 @@ import { generateImage, saveImageToDisk } from "../services/image/image-generati
 import { resolveConnectionImageDefaults } from "../services/image/image-generation-defaults.js";
 import { loadImageGenerationUserSettings } from "../services/image/image-generation-settings.js";
 import { compileImagePrompt } from "../services/image/image-prompt-compiler.js";
+import { loadPrompt } from "../services/prompt-overrides/index.js";
 import {
-  loadPrompt,
   NOODLE_IMAGE_POST,
   NOODLE_TIMELINE_BASE,
   NOODLE_TIMELINE_VOICE,
-} from "../services/prompt-overrides/index.js";
+} from "../services/prompt-overrides/registry/noodle.js";
 import { parseGameJsonish } from "../services/game/jsonish.js";
 import { resolveIllustratorCharacterReferences } from "./generate/illustrator-references.js";
 import { resolveBaseUrl } from "./generate/generate-route-utils.js";
@@ -514,7 +514,7 @@ async function ensurePersonaAccounts(
   noodle: ReturnType<typeof createNoodleStorage>,
   characters: ReturnType<typeof createCharactersStorage>,
 ) {
-  const personas = await characters.listPersonas();
+  const personas = (await characters.listPersonas()).map(flatPersonaRow);
   const livePersonaIds = new Set<string>();
   for (const persona of personas) {
     livePersonaIds.add(persona.id);
@@ -581,7 +581,7 @@ async function resolvePersonaAccount(
   characters: ReturnType<typeof createCharactersStorage>,
   personaId?: string,
 ) {
-  const personas = await characters.listPersonas();
+  const personas = (await characters.listPersonas()).map(flatPersonaRow);
   const persona =
     personas.find((p) => p.id === personaId) ?? personas.find((p) => p.isActive === "true") ?? personas[0];
   if (!persona) return null;
@@ -620,7 +620,8 @@ async function resolvePersonaName(
   if (!personaId) return "User";
   const cached = cache.get(personaId);
   if (cached) return cached;
-  const row = await characters.getPersona(personaId);
+  const card = await characters.getPersona(personaId);
+  const row = card && flatPersonaRow(card);
   const name = personaNameFromRow(row);
   cache.set(personaId, name);
   return name;
@@ -727,7 +728,8 @@ async function buildRefreshPrompt(input: {
   const activeRandomUsers = input.activeAccounts.filter((account) => account.kind === "random_user");
   const selectedCharacterIds = activeCharacters.map((account) => account.entityId);
   const characterRows = await Promise.all(selectedCharacterIds.map((id) => input.characters.getById(id)));
-  const personaRow = input.personaAccount ? await input.characters.getPersona(input.personaAccount.entityId) : null;
+  const personaCard = input.personaAccount ? await input.characters.getPersona(input.personaAccount.entityId) : null;
+  const personaRow = personaCard && flatPersonaRow(personaCard);
   const recentCutoff = sinceHoursIso(48);
   const [recentCreatedPosts, recentPersonaComments] = await Promise.all([
     input.noodle.listPosts({ since: recentCutoff, limit: 100 }),

@@ -43,8 +43,7 @@ export function CompactCharacterField({
   lockKey?: string;
   hidden?: boolean;
   hideMode?: boolean;
-  /** Fields without a hide toggle (status rows) simply stay visible in hide mode. */
-  onToggleHidden?: () => void;
+  onToggleHidden: () => void;
 }) {
   const { t: localizeUi } = useUiTranslation();
   const lock = useTrackerFieldLock(lockKey);
@@ -69,7 +68,7 @@ export function CompactCharacterField({
       >
         {icon}
       </span>
-      {hideMode && onToggleHidden ? (
+      {hideMode ? (
         <button
           type="button"
           onClick={onToggleHidden}

@@ -10,7 +10,7 @@ import {
   MARI_UNSANDBOXED_SHELL_ENV,
   spawnWorkspaceSandboxedShell,
   unsandboxedWindowsShellAllowed,
-} from "../../../packages/server/src/services/professor-mari/workspace-shell-sandbox.js";
+} from "../../../packages/server/src/platform/workspace-shell-sandbox.js";
 
 delete process.env[MARI_UNSANDBOXED_SHELL_ENV];
 assert.equal(unsandboxedWindowsShellAllowed(), false, "off unless the owner turns it on");

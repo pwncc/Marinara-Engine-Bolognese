@@ -66,6 +66,12 @@ function showsGameState(chatId: string) {
 export function useGameStateFollowsTranscript(chatId: string | null, enabled = true) {
   const fetchingMessages = useIsFetching({ queryKey: chatKeys.messages(chatId ?? "") });
   const generating = useChatStore((state) => (chatId ? state.abortControllers.has(chatId) : false));
+  // Opening a chat whose messages are still cached fetches nothing, and with agents off no tracker is
+  // mounted to load its own state.
+  useEffect(() => {
+    if (!chatId || !enabled || useGameStateStore.getState().current?.chatId === chatId) return;
+    void refreshGameStateForChat(chatId);
+  }, [chatId, enabled]);
   const wasFetching = useRef(fetchingMessages);
   const wasGenerating = useRef(generating);
   useEffect(() => {

@@ -5168,7 +5168,7 @@ export function NoodleView() {
                               )}`
                             : undefined
                         }
-                        className="min-h-20 w-full resize-none border-0 bg-transparent py-2 text-[1rem] leading-6 text-[var(--foreground)] outline-none placeholder:text-[var(--muted-foreground)] disabled:opacity-60"
+                        className="min-h-20 w-full resize-none border-0 bg-transparent py-2 text-[1rem] leading-6 text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] placeholder:text-[var(--muted-foreground)] disabled:opacity-60"
                       />
                       {!composeOpen && renderComposerMentionSuggestions("noodle-inline-mention-list")}
                       {renderDraftPoll()}
@@ -5826,7 +5826,7 @@ export function NoodleView() {
                           )}`
                         : undefined
                     }
-                    className="min-h-36 w-full resize-none border-0 bg-transparent py-2 text-[1rem] leading-6 text-[var(--foreground)] outline-none placeholder:text-[var(--muted-foreground)] disabled:opacity-60"
+                    className="min-h-36 w-full resize-none border-0 bg-transparent py-2 text-[1rem] leading-6 text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] placeholder:text-[var(--muted-foreground)] disabled:opacity-60"
                   />
                   {renderComposerMentionSuggestions("noodle-modal-mention-list")}
                   {renderDraftPoll()}

@@ -38,7 +38,7 @@ import { createLLMProvider } from "../llm/provider-registry.js";
 import { getLocalSidecarProvider } from "../llm/local-sidecar.js";
 import type { BaseLLMProvider, ChatMessage } from "../llm/base-provider.js";
 import { createAppSettingsStorage } from "../storage/app-settings.storage.js";
-import { createCharactersStorage } from "../storage/characters.storage.js";
+import { createCharactersStorage, flatPersonaRow } from "../storage/characters.storage.js";
 import { createChatFoldersStorage } from "../storage/chat-folders.storage.js";
 import { createChatsStorage } from "../storage/chats.storage.js";
 import { createConnectionsStorage } from "../storage/connections.storage.js";
@@ -447,11 +447,11 @@ export interface WorldUserIdentity {
 export async function resolveWorldUser(db: DB): Promise<WorldUserIdentity> {
   try {
     const chars = createCharactersStorage(db);
-    const personas = (await chars.listPersonas()) as Array<Record<string, unknown>>;
+    const personas = (await chars.listPersonas()).map(flatPersonaRow);
     // An explicitly chosen world persona wins; else the globally active one.
     const config = await loadWorldEngineConfig(db);
     const chosen = config.userPersonaId ? personas.find((p) => p.id === config.userPersonaId) : undefined;
-    const active = chosen ?? personas.find((p) => p.isActive === "true" || p.isActive === true) ?? personas[0];
+    const active = chosen ?? personas.find((p) => p.isActive === "true") ?? personas[0];
     if (active) {
       return {
         id: WORLD_USER_ID,
