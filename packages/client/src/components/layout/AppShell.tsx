@@ -91,7 +91,12 @@ import { TRACKER_PANEL_BUBBLE_ID, useFloatingWindowStore } from "../../stores/fl
 import { closeTrackerPanel } from "../../lib/tracker-panel-surface";
 import { isModalOverlayOpen } from "../../lib/layer-stack";
 import { useCardEditorLibraryRouting } from "../../hooks/use-card-editor-library-routing";
-import { REDUCED_MOTION_QUERY, matchesMediaQuery } from "../../hooks/use-match-media";
+import {
+  PHONE_LAYOUT_QUERY,
+  REDUCED_MOTION_QUERY,
+  matchesMediaQuery,
+  useMatchMedia,
+} from "../../hooks/use-match-media";
 
 const ChatArea = preloadedLazy(() => import("../chat/ChatArea").then((module) => module.ChatArea));
 const CardEditorScreen = preloadedLazy(() =>
@@ -1165,7 +1170,9 @@ export function AppShell({
   const showAmbientDecor =
     isPageActive && !activeChatId && !detailCoversChat && !botBrowserOpen && !gameAssetsBrowserOpen;
   const trackerPanelModeAvailable = activeChat?.mode === "roleplay";
-  const trackerPanelActive = trackerPanelEnabled && trackerPanelOpen && trackerPanelSurfaceOpen;
+  // Fork: phones always use the pop-up trackers, whatever panel choice is saved.
+  const phoneLayout = useMatchMedia(PHONE_LAYOUT_QUERY);
+  const trackerPanelActive = !phoneLayout && trackerPanelEnabled && trackerPanelOpen && trackerPanelSurfaceOpen;
   const trackerPanelDetached = trackerPanelWindowTarget !== null;
   const trackerPanelSurfaceAvailable =
     trackerPanelModeAvailable && !botBrowserOpen && !gameAssetsBrowserOpen && !detailCoversChat;

@@ -356,7 +356,9 @@ export function ChatSettingsDrawer({
     (s) => s.current?.chatId === chat.id && visibleTrackerAgentTypes(NO_AGENT_TYPES, s.current).size > 0,
   );
   const trackerPanelToggleAvailable =
-    isRoleplayMode && (metadata.enableAgents === true || metadata.advancedMemory?.enabled === true || hasTrackerData);
+    !phoneLayout &&
+    isRoleplayMode &&
+    (metadata.enableAgents === true || metadata.advancedMemory?.enabled === true || hasTrackerData);
   const trackerPanelShown = trackerPanelEnabled && trackerPanelOpen;
   const toggleTrackerPanel = () => {
     if (trackerPanelShown) {

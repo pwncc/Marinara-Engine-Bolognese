@@ -1112,8 +1112,12 @@ function RoleplayContent({
     (s) => s.current?.chatId === activeChatId && visibleTrackerAgentTypes(NO_AGENT_TYPES, s.current).size > 0,
   );
   const trackersAvailable = chatMeta.enableAgents === true || hasTrackerData;
+  // Fork: phones always use the pop-up trackers; the panel would cover the whole screen there.
   const showTrackerPanelBubble =
-    trackerPanelEnabled && trackerPanelOpen && (trackersAvailable || chatMeta.advancedMemory?.enabled === true);
+    !phoneLayout &&
+    trackerPanelEnabled &&
+    trackerPanelOpen &&
+    (trackersAvailable || chatMeta.advancedMemory?.enabled === true);
   const phoneSlotOffset = phoneLayout && showTrackerPanelBubble ? 1 : 0;
   useRenderTimer("rp-surface"); // [#3104 diagnostic]
   const streamedMessageId = useChatStore((s) => s.streamedMessageIds.get(activeChatId) ?? null);

@@ -238,7 +238,7 @@ export function RoleplayHUD({
   const isTrackerBusy = isAgentProcessing || isStreaming || gameStateRefreshing;
   const phoneLayout = useMatchMedia(PHONE_LAYOUT_QUERY);
   // Phones only: on a computer, trackers live in the Tracker Panel or the Tracker window.
-  const showHudTrackerWidgets = !(trackerPanelEnabled && trackerPanelOpen);
+  const showHudTrackerWidgets = phoneLayout || !(trackerPanelEnabled && trackerPanelOpen);
 
   useEffect(() => {
     if (!chatId) return;
