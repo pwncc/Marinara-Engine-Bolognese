@@ -5595,3 +5595,20 @@ export const useUIStore = create<UIState>()(
     },
   ),
 );
+
+const NATIVE_TRACKERS_KEY = "marinara:native-trackers:v1";
+
+/**
+ * Fork: once per device, forget which chats had the Tracker Panel open, so roleplay chats start from the
+ * pop-up trackers. The panel switch in Chat Settings still brings it back for a chat.
+ */
+export function resetRememberedTrackerPanels() {
+  try {
+    if (localStorage.getItem(NATIVE_TRACKERS_KEY)) return;
+    localStorage.setItem(NATIVE_TRACKERS_KEY, "1");
+  } catch {
+    return;
+  }
+  useUIStore.setState({ trackerPanelOpen: false, trackerPanelOpenByChatId: {} });
+}
+resetRememberedTrackerPanels();

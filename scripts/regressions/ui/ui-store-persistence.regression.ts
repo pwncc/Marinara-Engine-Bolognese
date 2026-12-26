@@ -294,3 +294,15 @@ try {
 } finally {
   Reflect.deleteProperty(globalThis, "window");
 }
+
+// Fork: a device's remembered Tracker Panels are forgotten once; a panel opened afterwards stays remembered.
+const { resetRememberedTrackerPanels } = await import("../../../packages/client/src/stores/ui.store.js");
+uiStorage.delete("marinara:native-trackers:v1");
+useUIStore.setState({ trackerPanelEnabled: true, trackerPanelOpen: true, trackerPanelOpenByChatId: { old: true } });
+resetRememberedTrackerPanels();
+useUIStore.getState().restoreTrackerPanelOpenForChat("old");
+assert.equal(useUIStore.getState().trackerPanelOpen, false);
+useUIStore.getState().setTrackerPanelOpen(true, "chosen");
+resetRememberedTrackerPanels();
+useUIStore.getState().restoreTrackerPanelOpenForChat("chosen");
+assert.equal(useUIStore.getState().trackerPanelOpen, true);
