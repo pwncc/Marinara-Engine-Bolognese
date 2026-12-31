@@ -31,6 +31,8 @@ import {
   sameUserEditAnchor,
 } from "../services/reagent/reagent-workspace.js";
 
+import { loadReagentImageLimits, saveReagentImageLimits } from "../services/reagent/reagent-images.js";
+
 const memoryBodySchema = z.object({ content: z.string().max(REAGENT_MAX_TEXT_FILE_BYTES) });
 /** The files the user may edit by hand: the memory file and the dossiers. Null content removes the file. */
 const USER_EDITABLE_PATH = /^(memory\.md|simulation\.json|characters\/[\p{L}\p{N}-]{1,60}\.md)$/u;
@@ -56,6 +58,9 @@ function parseMetadata(value: unknown): Record<string, unknown> {
 
 export async function reagentRoutes(app: FastifyInstance) {
   const chats = createChatsStorage(app.db);
+
+  app.get("/image-limits", async () => loadReagentImageLimits(app.db));
+  app.put("/image-limits", async (req) => saveReagentImageLimits(app.db, req.body));
 
   app.get<{ Params: { chatId: string } }>("/:chatId/workspace", async (req, reply) => {
     const chat = await chats.getById(req.params.chatId);

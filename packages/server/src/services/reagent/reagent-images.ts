@@ -10,13 +10,16 @@ import { extname, join } from "node:path";
 import {
   buildChatImageGenerationRecord,
   createDefaultImageGenerationProfile,
+  DEFAULT_REAGENT_IMAGE_LIMITS,
   imageSourceToDefaultsService,
+  normalizeReagentImageLimits,
   resolveImageBackend,
   NOVELAI_NOISE_SCHEDULE_OPTIONS,
   NOVELAI_SAMPLER_OPTIONS,
   type ImageGenRequest,
   type ImageGenerationDefaultsProfile,
   type ImagePreciseReference,
+  type ReagentImageLimits,
   type ReagentSettings,
   type SceneIllustrationCharacterPrompt,
 } from "@marinara-engine/shared";
@@ -38,15 +41,31 @@ import {
 } from "../image/image-generation.js";
 import { readPreferredCharacterReferenceImage } from "../image/illustrator-references.js";
 import { optimizeNoodleVisionImage } from "../noodle/noodle-vision.js";
+import { createAppSettingsStorage } from "../storage/app-settings.storage.js";
 import { createConnectionsStorage } from "../storage/connections.storage.js";
 import { createGalleryStorage } from "../storage/gallery.storage.js";
 import { classifyFileKind, resolveReagentPath } from "./reagent-workspace.js";
 
 export const REAGENT_IMAGES_DIR = "images";
-/** ponytail: fixed caps per reply; make them chat settings if a provider's price or speed calls for it. */
-export const REAGENT_MAX_DRAFTS_PER_REPLY = 36;
-export const REAGENT_MAX_SENT_PER_REPLY = 24;
-const MAX_KEPT_DRAFTS = 120;
+export const REAGENT_IMAGE_LIMITS_SETTING = "reagentImageLimits";
+/** Unsent drafts kept beyond one reply's worth. */
+const KEPT_DRAFTS_MARGIN = 80;
+
+export async function loadReagentImageLimits(db: DB): Promise<ReagentImageLimits> {
+  const raw = await createAppSettingsStorage(db).get(REAGENT_IMAGE_LIMITS_SETTING);
+  try {
+    return normalizeReagentImageLimits(raw ? JSON.parse(raw) : null);
+  } catch {
+    return normalizeReagentImageLimits(null);
+  }
+}
+
+export async function saveReagentImageLimits(db: DB, value: unknown): Promise<ReagentImageLimits> {
+  const limits = normalizeReagentImageLimits(value);
+  await createAppSettingsStorage(db).set(REAGENT_IMAGE_LIMITS_SETTING, JSON.stringify(limits));
+  return limits;
+}
+
 const MAX_REFERENCES = 6;
 
 export type ReagentImageDialect =
@@ -605,9 +624,11 @@ export function buildReagentImageGuide(input: {
   connection: DescribedConnection;
   connections: DescribedConnection[];
   illustrationSize: { width: number; height: number };
+  limits?: ReagentImageLimits;
   topic?: string;
 }): string {
   const { connection, connections } = input;
+  const limits = input.limits ?? DEFAULT_REAGENT_IMAGE_LIMITS;
   const novelai = connection.backend === "novelai" && connection.nativeNovelAi;
   const prefix = novelai
     ? connection.defaults?.novelai
@@ -625,8 +646,8 @@ export function buildReagentImageGuide(input: {
     "- Draw the moment as it actually is, not an easier version of it: the real pose and action, everyone who is there, what the hands are doing, the angle it would be seen from, the whole place with its light and weather. Do not retreat to a plain portrait, a standing pose, a tighter crop or an empty background because they render more safely. Hard pictures are what the drafts are for.",
     "- Draw at full size; small pictures lose faces and hands.",
     "- Judge the draft against the moment: the right people as they are now, the action, the place, the light, the mood.",
-    `- A flaw is repaired, not avoided. A wrong hand, a stray limb, a wrong colour or a missing prop: keep the seed and correct the prompt, add the fault to negative_prompt, or run base_image on that draft at low strength. Up to ${REAGENT_MAX_DRAFTS_PER_REPLY} drafts in one reply; change one thing at a time so you know what helped. Only simplify the picture after the full version has failed more than once.`,
-    `- send_image puts a draft into your reply, up to ${REAGENT_MAX_SENT_PER_REPLY}. Nothing else reaches the user. Drafts you do not send stay in \`${REAGENT_IMAGES_DIR}/\` in your workspace.`,
+    `- A flaw is repaired, not avoided. A wrong hand, a stray limb, a wrong colour or a missing prop: keep the seed and correct the prompt, add the fault to negative_prompt, or run base_image on that draft at low strength. Up to ${limits.drafts} drafts in one reply; change one thing at a time so you know what helped. Only simplify the picture after the full version has failed more than once.`,
+    `- send_image puts a draft into your reply, up to ${limits.sent}. Nothing else reaches the user. Drafts you do not send stay in \`${REAGENT_IMAGES_DIR}/\` in your workspace.`,
     "- The picture is something the person in the scene could show or that the moment shows; the reply text never describes having generated it.",
     ...(prefix?.promptPrefix?.trim()
       ? [`- The connection puts this before every prompt, so do not repeat it: \`${prefix.promptPrefix.trim()}\``]
@@ -688,9 +709,9 @@ async function listDrafts(workspaceDir: string): Promise<ReagentImageDraft[]> {
 }
 
 /** Unsent drafts pile up; the oldest go once there are too many. Sent ones live in the gallery. */
-async function pruneDrafts(workspaceDir: string) {
+async function pruneDrafts(workspaceDir: string, keep: number) {
   const drafts = await listDrafts(workspaceDir);
-  for (const draft of drafts.slice(0, Math.max(0, drafts.length - MAX_KEPT_DRAFTS))) {
+  for (const draft of drafts.slice(0, Math.max(0, drafts.length - keep))) {
     await unlink(join(workspaceDir, draft.path)).catch(() => {});
     await unlink(draftMetaPath(workspaceDir, draft.path)).catch(() => {});
   }
@@ -759,6 +780,8 @@ export function createReagentImageTools(context: ReagentImageContext) {
   let drawn = 0;
   const sent = new Set<string>();
   let described: DescribedConnection[] | null = null;
+  let limitsOnce: Promise<ReagentImageLimits> | null = null;
+  const loadLimits = () => (limitsOnce ??= loadReagentImageLimits(context.db));
 
   const describe = (row: ConnectionRow): DescribedConnection => {
     const model = row.model || "";
@@ -895,6 +918,7 @@ export function createReagentImageTools(context: ReagentImageContext) {
         connection,
         connections: await loadConnections(),
         illustrationSize: imageSettings.illustration,
+        limits: await loadLimits(),
         topic: str(args.topic),
       }),
     };
@@ -903,9 +927,10 @@ export function createReagentImageTools(context: ReagentImageContext) {
   async function generate(args: Record<string, unknown>): Promise<ImageToolOutcome> {
     const prompt = str(args.prompt).trim();
     if (!prompt) throw new Error("prompt is required.");
-    if (drawn >= REAGENT_MAX_DRAFTS_PER_REPLY) {
+    const limits = await loadLimits();
+    if (drawn >= limits.drafts) {
       throw new Error(
-        `That was the last of ${REAGENT_MAX_DRAFTS_PER_REPLY} drafts for this reply. Send the best one or go on without a picture.`,
+        `That was the last of ${limits.drafts} drafts for this reply. Send the best one or go on without a picture.`,
       );
     }
     const connection = await pickConnection(str(args.connection));
@@ -1186,9 +1211,9 @@ export function createReagentImageTools(context: ReagentImageContext) {
     await mkdir(join(context.workspaceDir, REAGENT_IMAGES_DIR), { recursive: true });
     await writeFile(join(context.workspaceDir, path), buffer);
     await writeFile(draftMetaPath(context.workspaceDir, path), `${JSON.stringify(draft, null, 2)}\n`, "utf8");
-    await pruneDrafts(context.workspaceDir);
+    await pruneDrafts(context.workspaceDir, limits.drafts + KEPT_DRAFTS_MARGIN);
 
-    const left = REAGENT_MAX_DRAFTS_PER_REPLY - drawn;
+    const left = limits.drafts - drawn;
     return {
       text: JSON.stringify({
         draft: path,
@@ -1251,8 +1276,9 @@ export function createReagentImageTools(context: ReagentImageContext) {
     const draft = workspaceRelative ? await readReagentImageDraft(context.workspaceDir, workspaceRelative) : null;
     if (!draft) throw new Error("That is not a draft; pass the `draft` path generate_image returned.");
     if (sent.has(draft.path)) return { text: `${draft.path} is already going out with this reply.` };
-    if (sent.size >= REAGENT_MAX_SENT_PER_REPLY) {
-      throw new Error(`A reply carries at most ${REAGENT_MAX_SENT_PER_REPLY} pictures.`);
+    const limits = await loadLimits();
+    if (sent.size >= limits.sent) {
+      throw new Error(`A reply carries at most ${limits.sent} pictures.`);
     }
     sent.add(draft.path);
     context.onSend(draft);

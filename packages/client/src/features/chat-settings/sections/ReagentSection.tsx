@@ -1,11 +1,16 @@
 import { useEffect, useState } from "react";
 import { FlaskConical, FolderOpen, MessageCircleQuestion, NotebookPen, Users } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
+  DEFAULT_REAGENT_IMAGE_LIMITS,
+  REAGENT_IMAGE_LIMIT_MAX,
   REAGENT_MEMORY_FILE,
   REAGENT_SIMULATION_FILE,
+  normalizeReagentImageLimits,
   supportsNativeToolCalls,
+  type ReagentImageLimits,
   type ReagentQuestionRecord,
   type ReagentSettings,
   type ReagentShellPolicy,
@@ -13,6 +18,7 @@ import {
 } from "@marinara-engine/shared";
 import { SettingsSwitch } from "../../../components/panels/settings/SettingControls";
 import { Modal } from "../../../components/ui/Modal";
+import { api } from "../../../lib/api-client";
 import { useReagentWorkspace, useUpdateReagentFile } from "../../../hooks/use-reagent";
 import { ChatSettingsSection } from "../ChatSettingsSection";
 import { ChasterPanel } from "./ChasterPanel";
@@ -118,6 +124,49 @@ function linesToList(value: string) {
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
+}
+
+/** How many pictures one reply may draw and send. Saved on the server for every chat. */
+function ImageLimitsPanel() {
+  const { t } = useUiTranslation();
+  const qc = useQueryClient();
+  const key = ["reagent", "image-limits"] as const;
+  const limits = useQuery({ queryKey: key, queryFn: () => api.get<ReagentImageLimits>("/reagent/image-limits") });
+  const save = useMutation({
+    mutationFn: (next: ReagentImageLimits) => api.put<ReagentImageLimits>("/reagent/image-limits", next),
+    onSuccess: (saved) => qc.setQueryData(key, saved),
+    onError: (error) => toast.error(error instanceof Error ? error.message : String(error)),
+  });
+  const current = limits.data ?? DEFAULT_REAGENT_IMAGE_LIMITS;
+  const field = (name: keyof ReagentImageLimits, labelKey: string) => (
+    <label className="block flex-1 space-y-1">
+      <span className="text-[0.625rem] text-[var(--muted-foreground)]">{t(labelKey)}</span>
+      <input
+        key={`${name}-${current[name]}`}
+        type="number"
+        inputMode="numeric"
+        min={1}
+        max={REAGENT_IMAGE_LIMIT_MAX}
+        defaultValue={current[name]}
+        disabled={!limits.data}
+        onBlur={(event) => {
+          const next = normalizeReagentImageLimits({ ...current, [name]: event.target.value });
+          if (next[name] !== current[name]) save.mutate(next);
+          else event.target.value = String(current[name]);
+        }}
+        className={INPUT_CLASS}
+      />
+    </label>
+  );
+  return (
+    <div className="space-y-1.5 rounded-lg bg-[var(--background)]/45 p-2 ring-1 ring-[var(--border)]">
+      <div className="flex gap-2">
+        {field("sent", "ui.chat.reagent.imageLimits.sent")}
+        {field("drafts", "ui.chat.reagent.imageLimits.drafts")}
+      </div>
+      <p className="text-[0.625rem] text-[var(--muted-foreground)]">{t("ui.chat.reagent.imageLimits.hint")}</p>
+    </div>
+  );
 }
 
 export function ReagentSection({ chatId, settings, questions, provider, onChange }: ReagentSectionProps) {
@@ -297,6 +346,7 @@ export function ReagentSection({ chatId, settings, questions, provider, onChange
             </div>
 
             {settings.tools.chaster && <ChasterPanel />}
+            {settings.tools.images && <ImageLimitsPanel />}
 
             {settings.tools.shell && (
               <div className="space-y-1.5 rounded-lg bg-[var(--background)]/45 p-2 ring-1 ring-[var(--border)]">

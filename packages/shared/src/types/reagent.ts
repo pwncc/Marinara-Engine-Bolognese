@@ -83,6 +83,25 @@ export const DEFAULT_REAGENT_SETTINGS: ReagentSettings = {
   writableRoots: [],
 };
 
+/** How many pictures one reply may draw and send. One setting for every chat. */
+export interface ReagentImageLimits {
+  drafts: number;
+  sent: number;
+}
+
+export const DEFAULT_REAGENT_IMAGE_LIMITS: ReagentImageLimits = { drafts: 36, sent: 24 };
+export const REAGENT_IMAGE_LIMIT_MAX = 500;
+
+/** Whole numbers from 1 to the maximum; anything else falls back to the default. */
+export function normalizeReagentImageLimits(value: unknown): ReagentImageLimits {
+  const raw = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const pick = (key: keyof ReagentImageLimits) => {
+    const number = Math.floor(Number(raw[key]));
+    return number >= 1 ? Math.min(number, REAGENT_IMAGE_LIMIT_MAX) : DEFAULT_REAGENT_IMAGE_LIMITS[key];
+  };
+  return { drafts: pick("drafts"), sent: pick("sent") };
+}
+
 export const REAGENT_MEMORY_FILE = "memory.md";
 /** Workspace file holding the simulation ledger: the scene tick, loose threads, off-screen whereabouts and the per-person ledgers. The scene itself is the World State tracker. */
 export const REAGENT_SIMULATION_FILE = "simulation.json";
