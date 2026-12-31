@@ -487,15 +487,24 @@ export async function reagentWebSearch(
   if (kind === "danbooru_tags" || kind === "e621_tags") {
     const site = kind === "danbooru_tags" ? "https://danbooru.donmai.us" : "https://e621.net";
     const pattern = query.replace(/\s+/g, "_").toLowerCase();
-    const url = `${site}/tags.json?search[name_matches]=${encodeURIComponent(pattern.includes("*") ? pattern : `*${pattern}*`)}&search[order]=count&limit=${int(args.limit, 15, 1, 40)}`;
-    const { status, body } = await getJson(url, context);
-    if (!Array.isArray(body)) throw new Error(`The tag search answered ${status}.`);
+    const limit = int(args.limit, 15, 1, 40);
+    const find = async (matches: string) => {
+      const { status, body } = await getJson(
+        `${site}/tags.json?search[name_matches]=${encodeURIComponent(matches)}&search[order]=count&limit=${limit}`,
+        context,
+      );
+      if (!Array.isArray(body)) throw new Error(`The tag search answered ${status}.`);
+      return body as Array<Record<string, unknown>>;
+    };
+    // Tags that start with the word first: "latte" inside "splatter" is not what was asked for.
+    let body = await find(pattern.includes("*") ? pattern : `${pattern}*`);
+    if (!body.length && !pattern.includes("*")) body = await find(`*${pattern}*`);
     return {
       text: JSON.stringify({
         query: pattern,
         source: kind === "danbooru_tags" ? "Danbooru tags" : "e621 tags",
         // A tag's post count says how well an image model trained on the site knows it.
-        tags: (body as Array<Record<string, unknown>>).map((tag) => ({ tag: tag.name, posts: tag.post_count })),
+        tags: body.map((tag) => ({ tag: tag.name, posts: tag.post_count })),
       }),
       media: [],
     };
