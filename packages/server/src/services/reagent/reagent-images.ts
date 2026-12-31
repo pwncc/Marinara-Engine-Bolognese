@@ -484,7 +484,7 @@ function charactersGuide(connection: DescribedConnection): string[] {
 
 function referencesGuide(connection: DescribedConnection, others: DescribedConnection[]): string[] {
   const sources =
-    "Sources: `avatar:<name>` (a character's or tracked person's picture), `persona` (the user's picture), `gallery:<id>` (a picture already in this chat), or the path of a draft or any image in your workspace. list_images shows what exists; view_image shows you one.";
+    "Sources: `avatar:<name>` (a character's or tracked person's picture), `persona` (the user's picture), `gallery:<id>` (a picture already in this chat), or the path of a draft or any image in your workspace (a picture fetch_url saved under web/ included). list_images shows what exists; view_image shows you one.";
   const takesReferences = imageConnectionTakesReferencePicture({
     source: connection.model,
     baseUrl: connection.baseUrl,

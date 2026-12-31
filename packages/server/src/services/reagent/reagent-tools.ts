@@ -46,7 +46,6 @@ import { newId } from "../../utils/id-generator.js";
 import { createChatsStorage } from "../storage/chats.storage.js";
 import { createLorebooksStorage } from "../storage/lorebooks.storage.js";
 import { optimizeNoodleVisionImage } from "../noodle/noodle-vision.js";
-import { stripHtml, decodeHtmlEntities } from "../professor-mari/fandom-mediawiki/html-text.js";
 import type { LorebookSearchFn, ToolExecutionResult } from "../tools/tool-executor.js";
 import { createApproval, createQuestion } from "./reagent-approvals.js";
 import {
@@ -59,6 +58,7 @@ import {
 } from "./reagent-noodle.js";
 import { CHASTER_PROMPT_LINE, CHASTER_TOOLS, type ReagentChasterTools } from "./reagent-chaster.js";
 import { judgeCommand, runShellCommand } from "./reagent-shell.js";
+import { reagentFetchUrl, reagentWebSearch } from "./reagent-web.js";
 import {
   SHOW_LEVEL_NOTES,
   drawConsidered,
@@ -404,9 +404,30 @@ const LOREBOOK_TOOLS: LLMToolDefinition[] = [
 
 const WEB_TOOLS: LLMToolDefinition[] = [
   def(
+    "web_search",
+    "Search the web. `web` finds pages; `images` finds pictures; `danbooru` and `e621` find posts by the site's own tags and return each post's tags (the vocabulary tag-trained image models know); `danbooru_tags` and `e621_tags` look a tag up and say how many posts carry it. Picture results come with one numbered sheet of thumbnails you can see.",
+    {
+      query: { type: "string", description: "Words to search for; for danbooru and e621, tags joined by spaces." },
+      kind: { type: "string", enum: ["web", "images", "danbooru", "e621", "danbooru_tags", "e621_tags"] },
+      limit: { type: "integer" },
+      safe: {
+        type: "string",
+        enum: ["off", "moderate", "strict"],
+        description: "web and images only. Default moderate.",
+      },
+    },
+    ["query"],
+  ),
+  def(
     "fetch_url",
-    "Fetch a web page or file over HTTP(S) and return its readable text.",
-    { url: { type: "string" }, max_chars: { type: "integer", description: "Default 12000." } },
+    "Open a web address. A page comes back as text with its links and pictures kept as [label](address) and ![alt](address), so you can follow them; pages that need a real browser are opened in one. A picture's address saves the picture into the workspace (web/) and shows it to you; that path then works as a reference or source for the image tools.",
+    {
+      url: { type: "string" },
+      max_chars: { type: "integer", description: "Default 12000." },
+      offset: { type: "integer", description: "Continue a long page from this character." },
+      screenshot: { type: "boolean", description: "Also look at the page as a browser shows it." },
+      browser: { type: "boolean", description: "Open it in the browser even if a plain request would answer." },
+    },
     ["url"],
   ),
 ];
@@ -1938,44 +1959,16 @@ export function createReagentExecutor(deps: ReagentExecutorDeps) {
     };
   }
 
+  const webContext = () => ({ workspaceDir: deps.workspaceDir, signal: deps.signal });
+
   async function fetchUrlTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
-    const url = str(args.url).trim();
-    if (!/^https?:\/\//i.test(url)) throw new Error("Only http(s) URLs can be fetched.");
-    const maxChars = Math.min(60_000, Math.max(500, Math.floor(num(args.max_chars, RESULT_TEXT_LIMIT))));
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25_000);
-    deps.signal?.addEventListener("abort", () => controller.abort(), { once: true });
-    try {
-      const response = await fetch(url, {
-        signal: controller.signal,
-        redirect: "follow",
-        headers: { "user-agent": "Mozilla/5.0 (compatible; MarinaraEngine REagent)", accept: "text/html,*/*" },
-      });
-      const type = response.headers.get("content-type") ?? "";
-      const raw = Buffer.from(await response.arrayBuffer());
-      const text = raw.subarray(0, 4 * 1024 * 1024).toString("utf8");
-      let body: string;
-      let title: string | undefined;
-      if (/html/i.test(type) || /^\s*<(!doctype|html)/i.test(text)) {
-        title = decodeHtmlEntities(text.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1]?.trim() ?? "") || undefined;
-        body = stripHtml(text.replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi, " "));
-      } else if (/json/i.test(type)) {
-        try {
-          body = JSON.stringify(JSON.parse(text), null, 1);
-        } catch {
-          body = text;
-        }
-      } else {
-        body = text;
-      }
-      body = body.replace(/\n{3,}/g, "\n\n").trim();
-      return {
-        result: ok(JSON.stringify({ status: response.status, url: response.url, title, text: clip(body, maxChars) })),
-        media: [],
-      };
-    } finally {
-      clearTimeout(timer);
-    }
+    const { text, media } = await reagentFetchUrl(args, webContext());
+    return { result: ok(text), media };
+  }
+
+  async function webSearchTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
+    const { text, media } = await reagentWebSearch(args, webContext());
+    return { result: ok(text), media };
   }
 
   async function runCommandTool(args: Record<string, unknown>): Promise<ReagentToolOutcome> {
@@ -3186,6 +3179,7 @@ ${clip(content)}`),
     lookup_lorebook: lookupLorebookTool,
     write_lorebook_entry: writeLorebookEntryTool,
     fetch_url: fetchUrlTool,
+    web_search: webSearchTool,
     run_command: runCommandTool,
   };
 

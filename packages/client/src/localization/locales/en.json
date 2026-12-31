@@ -13924,7 +13924,7 @@
   "ui.chat.reagent.family.variety": "Variety",
   "ui.chat.reagent.family.varietyDescription": "Keeps replies from taking the same path every time. Before each roleplay reply the server draws how each speaker's turn goes, where their attention is and how much they say. Phrases and habits the last replies wore out are counted and retired, a regenerate is told what the earlier versions did, and the model can lay out several continuations and have one drawn.",
   "ui.chat.reagent.family.web": "Web",
-  "ui.chat.reagent.family.webDescription": "Fetch pages over HTTP and read them as text.",
+  "ui.chat.reagent.family.webDescription": "Search the web and open pages, links and pictures included. Finds reference pictures and tags on Danbooru and e621, and saves pictures into the workspace for the image tools. Pages that need a real browser open in your installed Chrome or Edge, in a profile of its own.",
   "ui.chat.reagent.fileDeleted": "{{file}} removed.",
   "ui.chat.reagent.fileSaved": "{{file}} saved.",
   "ui.chat.reagent.fileSaveFailed": "Could not save {{file}}.",
