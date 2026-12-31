@@ -5,8 +5,8 @@
 // `images/` in the chat workspace, each with a sidecar recording how it was made.
 // ──────────────────────────────────────────────
 
-import { mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { basename, extname, join, resolve } from "node:path";
 import {
   buildChatImageGenerationRecord,
   createDefaultImageGenerationProfile,
@@ -44,7 +44,7 @@ import { optimizeNoodleVisionImage } from "../noodle/noodle-vision.js";
 import { createAppSettingsStorage } from "../storage/app-settings.storage.js";
 import { createConnectionsStorage } from "../storage/connections.storage.js";
 import { createGalleryStorage } from "../storage/gallery.storage.js";
-import { classifyFileKind, resolveReagentPath } from "./reagent-workspace.js";
+import { REAGENT_MAX_IMAGE_BYTES, classifyFileKind, resolveReagentPath } from "./reagent-workspace.js";
 
 export const REAGENT_IMAGES_DIR = "images";
 export const REAGENT_IMAGE_LIMITS_SETTING = "reagentImageLimits";
@@ -113,6 +113,8 @@ export interface ReagentImageDraft {
   at: string;
   /** Gallery id once it was sent with a reply. */
   sentGalleryId?: string;
+  /** A picture the writer made or saved some other way; it has no draft record. */
+  plainFile?: boolean;
 }
 
 interface ImageToolOutcome {
@@ -647,7 +649,7 @@ export function buildReagentImageGuide(input: {
     "- Draw at full size; small pictures lose faces and hands.",
     "- Judge the draft against the moment: the right people as they are now, the action, the place, the light, the mood.",
     `- A flaw is repaired, not avoided. A wrong hand, a stray limb, a wrong colour or a missing prop: keep the seed and correct the prompt, add the fault to negative_prompt, or run base_image on that draft at low strength. Up to ${limits.drafts} drafts in one reply; change one thing at a time so you know what helped. Only simplify the picture after the full version has failed more than once.`,
-    `- send_image puts a draft into your reply, up to ${limits.sent}. Nothing else reaches the user. Drafts you do not send stay in \`${REAGENT_IMAGES_DIR}/\` in your workspace.`,
+    `- send_image puts a picture into your reply, up to ${limits.sent}: a draft, or any image file, such as a page you put together from drafts or a picture saved under web/. Nothing else reaches the user. Drafts you do not send stay in \`${REAGENT_IMAGES_DIR}/\` in your workspace.`,
     "- The picture is something the person in the scene could show or that the moment shows; the reply text never describes having generated it.",
     ...(prefix?.promptPrefix?.trim()
       ? [`- The connection puts this before every prompt, so do not repeat it: \`${prefix.promptPrefix.trim()}\``]
@@ -732,7 +734,7 @@ export async function persistReagentSentImages(args: {
   const attachments: Array<Record<string, unknown>> = [];
   for (const [index, draft] of args.drafts.entries()) {
     try {
-      const buffer = await readFile(join(args.workspaceDir, draft.path));
+      const buffer = await readFile(resolve(args.workspaceDir, draft.path));
       const ext = extname(draft.path).slice(1) || "png";
       const filePath = saveImageToDisk(args.chatId, buffer.toString("base64"), ext, { shared: true });
       const entry = await gallery.create({
@@ -759,6 +761,7 @@ export async function persistReagentSentImages(args: {
         galleryId: entry?.id,
         ...(args.characterName ? { characterName: args.characterName } : {}),
       });
+      if (draft.plainFile) continue;
       await writeFile(
         draftMetaPath(args.workspaceDir, draft.path),
         `${JSON.stringify({ ...draft, sentGalleryId: entry?.id }, null, 2)}\n`,
@@ -1267,14 +1270,47 @@ export function createReagentImageTools(context: ReagentImageContext) {
     };
   }
 
+  /** A picture that is not a draft: a page put together in the workspace, a saved web picture, any image file. */
+  async function plainFileDraft(absolute: string, workspaceRelative: string | null): Promise<ReagentImageDraft> {
+    const shown = workspaceRelative ?? absolute;
+    if (classifyFileKind(absolute) !== "image") throw new Error(`${shown} is not an image file.`);
+    const info = await stat(absolute).catch(() => {
+      throw new Error(`No file at ${shown}.`);
+    });
+    if (info.size > REAGENT_MAX_IMAGE_BYTES) throw new Error("The picture is larger than 20 MB.");
+    const buffer = await readFile(absolute);
+    if (!isAllowedImageBuffer(buffer)) throw new Error(`${shown} is not a readable image.`);
+    const size = await (
+      await import("sharp")
+    )
+      .default(buffer)
+      .metadata()
+      .catch(() => null);
+    return {
+      path: shown,
+      prompt: basename(absolute),
+      negativePrompt: "",
+      connectionId: "",
+      connectionName: "",
+      provider: "file",
+      model: "",
+      width: size?.width ?? 0,
+      height: size?.height ?? 0,
+      seed: null,
+      at: new Date().toISOString(),
+      plainFile: true,
+    };
+  }
+
   async function send(args: Record<string, unknown>): Promise<ImageToolOutcome> {
-    const { workspaceRelative } = resolveReagentPath(str(args.draft ?? args.image), {
+    const { absolute, workspaceRelative } = resolveReagentPath(str(args.image ?? args.draft ?? args.path), {
       workspaceDir: context.workspaceDir,
       settings: context.settings,
       forWrite: false,
     });
-    const draft = workspaceRelative ? await readReagentImageDraft(context.workspaceDir, workspaceRelative) : null;
-    if (!draft) throw new Error("That is not a draft; pass the `draft` path generate_image returned.");
+    const draft =
+      (workspaceRelative ? await readReagentImageDraft(context.workspaceDir, workspaceRelative) : null) ??
+      (await plainFileDraft(absolute, workspaceRelative));
     if (sent.has(draft.path)) return { text: `${draft.path} is already going out with this reply.` };
     const limits = await loadLimits();
     if (sent.size >= limits.sent) {

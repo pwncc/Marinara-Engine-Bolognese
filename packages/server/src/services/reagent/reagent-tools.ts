@@ -895,9 +895,15 @@ const IMAGES_TOOLS: LLMToolDefinition[] = [
   ),
   def(
     "send_image",
-    "Attach one of your drafts to this reply. Nothing you draw reaches the user without it.",
-    { draft: { type: "string", description: "The draft path generate_image returned." } },
-    ["draft"],
+    "Attach a picture to this reply: a draft, or any image file. Nothing you draw or make reaches the user without it.",
+    {
+      image: {
+        type: "string",
+        description:
+          "The draft path generate_image returned, or the path of any image file: one in your workspace, such as a page you put together, or an absolute path.",
+      },
+    },
+    ["image"],
   ),
 ];
 
