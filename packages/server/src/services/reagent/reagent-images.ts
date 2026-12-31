@@ -44,9 +44,9 @@ import { classifyFileKind, resolveReagentPath } from "./reagent-workspace.js";
 
 export const REAGENT_IMAGES_DIR = "images";
 /** ponytail: fixed caps per reply; make them chat settings if a provider's price or speed calls for it. */
-export const REAGENT_MAX_DRAFTS_PER_REPLY = 6;
-export const REAGENT_MAX_SENT_PER_REPLY = 4;
-const MAX_KEPT_DRAFTS = 40;
+export const REAGENT_MAX_DRAFTS_PER_REPLY = 36;
+export const REAGENT_MAX_SENT_PER_REPLY = 24;
+const MAX_KEPT_DRAFTS = 120;
 const MAX_REFERENCES = 6;
 
 export type ReagentImageDialect =
